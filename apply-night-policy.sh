@@ -45,8 +45,12 @@ rollback() {
 }
 
 echo "2. installing the new worker"
-cp "$OBJ/nanodet_worker.new" "$OBJ/nanodet_worker"
-chmod 755 "$OBJ/nanodet_worker"
+# a running binary cannot be overwritten in place (ETXTBSY); stage then rename,
+# which swaps the inode and leaves the running process on the old one
+cp "$OBJ/nanodet_worker.new" "$OBJ/.nanodet_worker.staged"
+chmod 755 "$OBJ/.nanodet_worker.staged"
+mv -f "$OBJ/.nanodet_worker.staged" "$OBJ/nanodet_worker"
+echo "   installed $(md5sum "$OBJ/nanodet_worker" | cut -d' ' -f1)"
 
 echo "3. setting the stream threshold floor to $FLOOR"
 systemctl stop lightnvr || rollback "could not stop lightnvr"
