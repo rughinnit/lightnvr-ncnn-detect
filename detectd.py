@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LightNVR-compatible object detection API backed by ncnn NanoDet-m.
+"""LightNVR-compatible object detection API backed by ncnn.
 
 Implements the light-object-detect contract that LightNVR's `api` detection
 engine speaks:
@@ -13,6 +13,14 @@ engine speaks:
 
 Inference runs in a persistent C++ worker (nanodet_worker) so the network is
 loaded once; the worker is restarted automatically if it dies.
+
+Environment:
+    DETECTD_HOST    default 127.0.0.1
+    DETECTD_PORT    default 9001
+    DETECTD_MODEL   nanodet (320) or yolo11 (640), default yolo11
+    DETECTD_PARAM   default models/<model>.param
+    DETECTD_BIN     default models/<model>.bin
+    DETECTD_THREADS default 2
 """
 
 from __future__ import annotations
@@ -29,13 +37,24 @@ from urllib.parse import parse_qs, urlparse
 
 HOST = os.environ.get("DETECTD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DETECTD_PORT", "9001"))
+MODEL = os.environ.get("DETECTD_MODEL", "yolo11")
+THREADS = os.environ.get("DETECTD_THREADS", "2")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.environ.get("DETECTD_WORKER", os.path.join(BASE_DIR, "nanodet_worker"))
-MODEL_PARAM = os.environ.get("DETECTD_PARAM", os.path.join(BASE_DIR, "models", "nanodet_m.param"))
-MODEL_BIN = os.environ.get("DETECTD_BIN", os.path.join(BASE_DIR, "models", "nanodet_m.bin"))
-THREADS = os.environ.get("DETECTD_THREADS", "2")
-MAX_BODY = 16 * 1024 * 1024
+
+_DEFAULT_MODELS = {
+    "yolo11": ("models/yolo11n.ncnn.param", "models/yolo11n.ncnn.bin"),
+    "nanodet": ("models/nanodet_m.param", "models/nanodet_m.bin"),
+}
+if MODEL not in _DEFAULT_MODELS:
+    raise SystemExit(f"unknown DETECTD_MODEL={MODEL!r}, expected one of {sorted(_DEFAULT_MODELS)}")
+
+_default_param, _default_bin = _DEFAULT_MODELS[MODEL]
+MODEL_PARAM = os.environ.get("DETECTD_PARAM", os.path.join(BASE_DIR, _default_param))
+MODEL_BIN = os.environ.get("DETECTD_BIN", os.path.join(BASE_DIR, _default_bin))
+
+MAX_BODY = 24 * 1024 * 1024
 
 _lock = threading.Lock()
 _proc: subprocess.Popen | None = None
@@ -43,14 +62,14 @@ _proc: subprocess.Popen | None = None
 
 def worker_start() -> subprocess.Popen:
     proc = subprocess.Popen(
-        [WORKER, MODEL_PARAM, MODEL_BIN, THREADS],
+        [WORKER, MODEL_PARAM, MODEL_BIN, THREADS, MODEL],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=None,
         bufsize=0,
         text=False,
     )
-    print(f"detectd: worker started pid={proc.pid}", file=sys.stderr, flush=True)
+    print(f"detectd: worker started pid={proc.pid} model={MODEL}", file=sys.stderr, flush=True)
     return proc
 
 
@@ -79,6 +98,7 @@ def worker_infer(jpeg: bytes, threshold: float) -> dict:
                 _proc = None
                 if attempt:
                     raise
+    return {}
 
 
 def parse_multipart(body: bytes, content_type: str) -> bytes | None:
@@ -118,11 +138,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         if path in ("/health", "/healthz"):
-            self._send(200, {"status": "ok", "backend": "ncnn-nanodet"})
+            self._send(200, {"status": "ok", "backend": "ncnn", "model": MODEL})
         elif path == "/":
-            self._send(200, {"service": "nanodet-detect", "api": "/api/v1/detect"})
+            self._send(200, {"service": "ncnn-detect", "model": MODEL, "api": "/api/v1/detect"})
         elif path == "/api/v1/backends":
-            self._send(200, {"backends": ["ncnn"], "default": "ncnn"})
+            self._send(200, {"backends": ["ncnn"], "default": "ncnn", "model": MODEL})
         else:
             self._send(404, {"error": "not found"})
 
@@ -194,14 +214,15 @@ class Handler(BaseHTTPRequestHandler):
             file=sys.stderr,
             flush=True,
         )
-        self._send(200, {"detections": dets, "backend": "ncnn", "elapsed_ms": round(elapsed, 1)})
+        self._send(200, {"detections": dets, "backend": "ncnn", "model": MODEL,
+                         "elapsed_ms": round(elapsed, 1)})
 
 
 def main() -> int:
     if not os.path.exists(WORKER):
         print(f"detectd: worker not found: {WORKER}", file=sys.stderr)
         return 1
-    # fail fast if the model cannot load
+
     global _proc
     _proc = worker_start()
     time.sleep(0.3)
@@ -210,7 +231,8 @@ def main() -> int:
         return 1
 
     server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"detectd: listening on http://{HOST}:{PORT}/api/v1/detect", file=sys.stderr, flush=True)
+    print(f"detectd: listening on http://{HOST}:{PORT}/api/v1/detect model={MODEL}",
+          file=sys.stderr, flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

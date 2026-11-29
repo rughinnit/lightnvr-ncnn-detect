@@ -25,6 +25,7 @@ NanoDet-m, and needs no Python packages at runtime.
 | `detectd.py` | HTTP service on 127.0.0.1:9001: multipart parsing, class filter, worker supervision |
 | `bench_det.cpp` | forward-pass timing harness |
 | `detectd.service` | systemd unit |
+| `apply-nvr-hardening.sh` | one-shot: retention cap, loopback-only ports, YOLO11n switch, hidepid |
 | `MANIFEST.md` | exact versions, hashes, and every measured number |
 
 ## Quick start
@@ -32,7 +33,8 @@ NanoDet-m, and needs no Python packages at runtime.
 ```sh
 ./build.sh
 ./fetch-models.sh
-python3 detectd.py
+python3 detectd.py          # YOLO11n at 640 (default)
+DETECTD_MODEL=nanodet python3 detectd.py   # NanoDet-m at 320, ~6x faster
 ```
 
 ```sh
@@ -99,6 +101,7 @@ are also accepted (`{"data": "..."}`), and `GET /health` returns
 | FastestDet | 352 | 16.8 |
 | NanoDet-m | 320 | 6.9 |
 | YOLO11n | 320 | 4.6 |
+| YOLO11n | 640 | 1.0 (1.04 s end to end through detectd) |
 | MobileNet-SSD int8 | 300 | 4.8 |
 
 With a 1 s detection interval per stream there is plenty of headroom; below

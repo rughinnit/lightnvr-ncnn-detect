@@ -1,15 +1,19 @@
-// nanodet_worker.cpp - persistent NanoDet-m inference worker for LightNVR
+// nanodet_worker.cpp - persistent ncnn detector worker for LightNVR
 //
 // Protocol: one request per stdin line, "<threshold> <base64-jpeg>".
 // One response per stdout line: {"detections":[{label,confidence,x_min,y_min,x_max,y_max},...]}
 // Coordinates are normalized 0-1, confidence 0-1, matching the
 // light-object-detect wire format used by LightNVR's api detection engine.
 //
-// Model: nanodet_m (ncnn, COCO 80 classes), input 320x320, letterboxed.
+// usage: nanodet_worker <param> <bin> <threads> [nanodet|yolo11]
+//
+// Both models are COCO 80 classes. nanodet runs at 320, yolo11 at 640; both
+// letterbox the frame and report boxes in normalized source-frame coordinates.
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 #include <cfloat>
 #include <string>
 #include <vector>
@@ -39,7 +43,12 @@ static const char* class_names[] = {
 };
 static const int num_class_names = (int)(sizeof(class_names) / sizeof(class_names[0]));
 
-static float intersection_area(const Object& a, const Object& b)
+static inline float sigmoid(float x)
+{
+    return 1.f / (1.f + expf(-x));
+}
+
+static inline float intersection_area(const Object& a, const Object& b)
 {
     float x0 = std::max(a.x, b.x);
     float y0 = std::max(a.y, b.y);
@@ -94,8 +103,27 @@ static void nms_sorted_bboxes(const std::vector<Object>& objects, std::vector<in
     }
 }
 
-static void generate_proposals(const ncnn::Mat& cls_pred, const ncnn::Mat& dis_pred, int stride,
-                               const ncnn::Mat& in_pad, float prob_threshold, std::vector<Object>& objects)
+static void softmax_inplace(ncnn::Mat& m)
+{
+    ncnn::Layer* softmax = ncnn::create_layer("Softmax");
+    ncnn::ParamDict pd;
+    pd.set(0, 1); // axis
+    pd.set(1, 1);
+    softmax->load_param(pd);
+
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = false;
+
+    softmax->create_pipeline(opt);
+    softmax->forward_inplace(m, opt);
+    softmax->destroy_pipeline(opt);
+    delete softmax;
+}
+
+// ------------------------------------------------------------------ nanodet
+static void nanodet_proposals(const ncnn::Mat& cls_pred, const ncnn::Mat& dis_pred, int stride,
+                              const ncnn::Mat& in_pad, float prob_threshold, std::vector<Object>& objects)
 {
     const int num_grid = cls_pred.h;
 
@@ -136,34 +164,83 @@ static void generate_proposals(const ncnn::Mat& cls_pred, const ncnn::Mat& dis_p
             if (score >= prob_threshold)
             {
                 ncnn::Mat bbox_pred(reg_max_1, 4, (void*)dis_pred.row(idx));
-                {
-                    ncnn::Layer* softmax = ncnn::create_layer("Softmax");
-                    ncnn::ParamDict pd;
-                    pd.set(0, 1);
-                    pd.set(1, 1);
-                    softmax->load_param(pd);
-
-                    ncnn::Option opt;
-                    opt.num_threads = 1;
-                    opt.use_packing_layout = false;
-                    softmax->create_pipeline(opt);
-                    softmax->forward_inplace(bbox_pred, opt);
-                    softmax->destroy_pipeline(opt);
-                    delete softmax;
-                }
+                softmax_inplace(bbox_pred);
 
                 float pred_ltrb[4];
                 for (int k = 0; k < 4; k++)
                 {
                     float dis = 0.f;
-                    const float* dis_after_sm = bbox_pred.row(k);
+                    const float* row = bbox_pred.row(k);
                     for (int l = 0; l < reg_max_1; l++)
-                        dis += l * dis_after_sm[l];
+                        dis += l * row[l];
                     pred_ltrb[k] = dis * stride;
                 }
 
                 float pb_cx = (j + 0.5f) * stride;
                 float pb_cy = (i + 0.5f) * stride;
+
+                Object obj;
+                obj.x = pb_cx - pred_ltrb[0];
+                obj.y = pb_cy - pred_ltrb[1];
+                obj.w = pred_ltrb[0] + pred_ltrb[2];
+                obj.h = pred_ltrb[1] + pred_ltrb[3];
+                obj.label = label;
+                obj.prob = score;
+                objects.push_back(obj);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------- yolo11
+static void yolo11_proposals(const ncnn::Mat& pred, int stride, int in_w, int in_h,
+                             float prob_threshold, std::vector<Object>& objects)
+{
+    const int num_grid_x = in_w / stride;
+    const int num_grid_y = in_h / stride;
+
+    const int reg_max_1 = 16;
+    const int num_class = pred.w - reg_max_1 * 4;
+
+    for (int y = 0; y < num_grid_y; y++)
+    {
+        for (int x = 0; x < num_grid_x; x++)
+        {
+            const ncnn::Mat pred_grid = pred.row_range(y * num_grid_x + x, 1);
+
+            int label = -1;
+            float score = -FLT_MAX;
+            {
+                const ncnn::Mat pred_score = pred_grid.range(reg_max_1 * 4, num_class);
+                for (int k = 0; k < num_class; k++)
+                {
+                    float s = pred_score[k];
+                    if (s > score)
+                    {
+                        label = k;
+                        score = s;
+                    }
+                }
+                score = sigmoid(score);
+            }
+
+            if (score >= prob_threshold)
+            {
+                ncnn::Mat pred_bbox = pred_grid.range(0, reg_max_1 * 4).reshape(reg_max_1, 4);
+                softmax_inplace(pred_bbox);
+
+                float pred_ltrb[4];
+                for (int k = 0; k < 4; k++)
+                {
+                    float dis = 0.f;
+                    const float* row = pred_bbox.row(k);
+                    for (int l = 0; l < reg_max_1; l++)
+                        dis += l * row[l];
+                    pred_ltrb[k] = dis * stride;
+                }
+
+                float pb_cx = (x + 0.5f) * stride;
+                float pb_cy = (y + 0.5f) * stride;
 
                 Object obj;
                 obj.x = pb_cx - pred_ltrb[0];
@@ -212,6 +289,12 @@ int main(int argc, char** argv)
     const char* param_path = argc > 1 ? argv[1] : "nanodet_m.param";
     const char* bin_path = argc > 2 ? argv[2] : "nanodet_m.bin";
     int num_threads = argc > 3 ? atoi(argv[3]) : 2;
+    const std::string model = argc > 4 ? argv[4] : "nanodet";
+    const bool is_yolo11 = (model == "yolo11");
+
+    const int target_size = is_yolo11 ? 640 : 320;
+    const float nms_threshold = is_yolo11 ? 0.45f : 0.5f;
+    const int max_stride = 32;
 
     ncnn::Net net;
     net.opt.use_vulkan_compute = false;
@@ -229,10 +312,8 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    fprintf(stderr, "nanodet_worker ready: %s, threads=%d\n", param_path, num_threads);
-
-    const int target_size = 320;
-    const float nms_threshold = 0.5f;
+    fprintf(stderr, "worker ready: %s (%s, %dx%d), threads=%d\n",
+            param_path, model.c_str(), target_size, target_size, num_threads);
 
     std::string line;
     while (std::getline(std::cin, line))
@@ -286,19 +367,53 @@ int main(int argc, char** argv)
         if (w < 1) w = 1;
         if (h < 1) h = 1;
 
-        ncnn::Mat in = ncnn::Mat::from_pixels_resize(bgr.data, ncnn::Mat::PIXEL_BGR, width, height, w, h);
+        int wpad = (w + max_stride - 1) / max_stride * max_stride - w;
+        int hpad = (h + max_stride - 1) / max_stride * max_stride - h;
 
-        int wpad = (w + 31) / 32 * 32 - w;
-        int hpad = (h + 31) / 32 * 32 - h;
+        ncnn::Mat in;
+        if (is_yolo11)
+            in = ncnn::Mat::from_pixels_resize(bgr.data, ncnn::Mat::PIXEL_BGR2RGB, width, height, w, h);
+        else
+            in = ncnn::Mat::from_pixels_resize(bgr.data, ncnn::Mat::PIXEL_BGR, width, height, w, h);
+
+        const float pad_value = is_yolo11 ? 114.f : 0.f;
         ncnn::Mat in_pad;
         ncnn::copy_make_border(in, in_pad, hpad / 2, hpad - hpad / 2, wpad / 2, wpad - wpad / 2,
-                               ncnn::BORDER_CONSTANT, 0.f);
+                               ncnn::BORDER_CONSTANT, pad_value);
 
-        const float mean_vals[3] = {103.53f, 116.28f, 123.675f};
-        const float norm_vals[3] = {0.017429f, 0.017507f, 0.017125f};
-        in_pad.substract_mean_normalize(mean_vals, norm_vals);
+        if (is_yolo11)
+        {
+            const float norm_vals[3] = {1 / 255.f, 1 / 255.f, 1 / 255.f};
+            in_pad.substract_mean_normalize(0, norm_vals);
+        }
+        else
+        {
+            const float mean_vals[3] = {103.53f, 116.28f, 123.675f};
+            const float norm_vals[3] = {0.017429f, 0.017507f, 0.017125f};
+            in_pad.substract_mean_normalize(mean_vals, norm_vals);
+        }
 
         std::vector<Object> proposals;
+
+        if (is_yolo11)
+        {
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("in0", in_pad);
+            ncnn::Mat out;
+            ex.extract("out0", out);
+
+            int offset = 0;
+            const int strides[3] = {8, 16, 32};
+            for (int s = 0; s < 3; s++)
+            {
+                const int grid = (in_pad.w / strides[s]) * (in_pad.h / strides[s]);
+                if (offset + grid > out.h) break;
+                yolo11_proposals(out.row_range(offset, grid), strides[s], in_pad.w, in_pad.h,
+                                 prob_threshold, proposals);
+                offset += grid;
+            }
+        }
+        else
         {
             ncnn::Extractor ex = net.create_extractor();
             ex.input("input.1", in_pad);
@@ -312,9 +427,7 @@ int main(int argc, char** argv)
                 ncnn::Mat cls_pred, dis_pred;
                 ex.extract(cls_names[s], cls_pred);
                 ex.extract(dis_names[s], dis_pred);
-                std::vector<Object> part;
-                generate_proposals(cls_pred, dis_pred, strides[s], in_pad, prob_threshold, part);
-                proposals.insert(proposals.end(), part.begin(), part.end());
+                nanodet_proposals(cls_pred, dis_pred, strides[s], in_pad, prob_threshold, proposals);
             }
         }
 
@@ -324,7 +437,6 @@ int main(int argc, char** argv)
         std::vector<int> picked;
         nms_sorted_bboxes(proposals, picked, nms_threshold);
 
-        // map padded coordinates back to the source frame and normalize
         printf("{\"detections\":[");
         int written = 0;
         for (size_t i = 0; i < picked.size(); i++)

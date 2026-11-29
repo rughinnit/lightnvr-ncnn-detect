@@ -1,5 +1,5 @@
 [Unit]
-Description=ncnn NanoDet detection API for LightNVR (light-object-detect compatible)
+Description=ncnn detector API for LightNVR (light-object-detect compatible)
 After=network.target
 Wants=network-online.target
 
@@ -13,9 +13,9 @@ Restart=always
 RestartSec=3
 Environment=DETECTD_HOST=127.0.0.1
 Environment=DETECTD_PORT=9001
+Environment=DETECTD_MODEL=yolo11
 Environment=DETECTD_THREADS=2
 Nice=5
 
 [Install]
 WantedBy=multi-user.target
-
