@@ -1,5 +1,5 @@
 #!/bin/sh
-# secure-rtsp.sh v2
+# secure-rtsp.sh v3
 #
 # Turn on V380Decoder --secure (RTSP + ONVIF authentication) and keep LightNVR
 # able to read the stream afterwards.
@@ -12,6 +12,10 @@
 #   3. tightens the LightNVR database to root-only (world-readable today, and it
 #      also stores the admin password hash)
 #
+# Verification uses DESCRIBE, not OPTIONS: this server answers OPTIONS without
+# authentication by design and challenges DESCRIBE/SETUP with Basic auth
+# (realm="V380 Authentication").
+#
 # Recording pauses for roughly 20-40 seconds. Any failed check rolls back.
 set -eu
 
@@ -21,7 +25,7 @@ DB=/var/lib/lightnvr/data/database/lightnvr.db
 DB_DIR=/var/lib/lightnvr/data/database
 TS=$(date +%Y%m%d%H%M%S)
 
-printf 'secure-rtsp.sh v2  (%s)\n\n' "$(md5sum "$0" | cut -d' ' -f1)"
+printf 'secure-rtsp.sh v3  (%s)\n\n' "$(md5sum "$0" | cut -d' ' -f1)"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
@@ -32,7 +36,6 @@ if grep -q -- '--secure' "$UNIT"; then
     exit 0
 fi
 
-# --- camera password: prefer the running process, fall back to the env file ---
 CAM_USER=74544845
 CAM_PASS=""
 PID=$(pgrep -f 'V380Decoder --id' | head -1 || true)
@@ -142,24 +145,46 @@ systemctl start lightnvr || rollback "lightnvr failed to start"
 
 echo "7. verifying"
 sleep 2
-RESULT=$(python3 - <<'PY'
-import socket
-req = "OPTIONS rtsp://127.0.0.1:8999/live RTSP/1.0\r\nCSeq: 1\r\n\r\n"
-try:
-    s = socket.create_connection(("127.0.0.1", 8999), timeout=6)
+NEWPID=$(pgrep -f 'V380Decoder --id' | head -1 || true)
+[ -n "$NEWPID" ] || rollback "decoder is not running"
+if ! tr '\0' '\n' < "/proc/$NEWPID/cmdline" | grep -qx -- '--secure'; then
+    rollback "the running decoder does not carry --secure"
+fi
+echo "   decoder pid $NEWPID runs with --secure"
+
+if ! CHECK=$(python3 - "$CAM_USER" "$CAM_PASS" <<'PY'
+import base64, socket, sys
+
+user, password = sys.argv[1], sys.argv[2]
+
+def describe(token=None):
+    req = ("DESCRIBE rtsp://127.0.0.1:8999/live RTSP/1.0\r\n"
+           "CSeq: 1\r\nUser-Agent: probe\r\nAccept: application/sdp\r\n")
+    if token:
+        req += f"Authorization: Basic {token}\r\n"
+    req += "\r\n"
+    s = socket.create_connection(("127.0.0.1", 8999), timeout=8)
     s.sendall(req.encode())
-    data = s.recv(4096).decode("utf-8", "replace")
+    data = s.recv(8192).decode("utf-8", "replace")
     s.close()
-    print(data.split("\r\n", 1)[0])
-except Exception as exc:
-    print(f"error: {exc}")
+    return data.split("\r\n", 1)[0]
+
+anon = describe()
+token = base64.b64encode(f"{user}:{password}".encode()).decode()
+authed = describe(token)
+
+print(f"anonymous DESCRIBE -> {anon}")
+print(f"authenticated DESCRIBE -> {authed}")
+
+ok = ("401" in anon) and ("200" in authed)
+sys.exit(0 if ok else 1)
 PY
 )
-echo "   anonymous OPTIONS -> $RESULT"
-case "$RESULT" in
-    *401*) ;;
-    *) rollback "anonymous RTSP request was not rejected (got: $RESULT)" ;;
-esac
+then
+    echo "$CHECK"
+    rollback "RTSP authentication is not behaving as expected"
+fi
+echo "$CHECK" | sed 's/^/   /'
 
 echo "   waiting for LightNVR to authenticate against 8999"
 CONNECTED=0
