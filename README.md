@@ -117,6 +117,9 @@ with `hidepid=2` so the password cannot be read back from
 
 ## Licence
 
-ncnn is BSD-3-Clause, NanoDet is Apache-2.0, LightNVR is GPL-3.0. This glue code
-is provided as-is for the installation it was written for.
+MIT, see [LICENSE](LICENSE).
+
+Dependencies keep their own terms: ncnn is BSD-3-Clause, NanoDet is Apache-2.0
+and LightNVR is GPL-3.0. This code talks to LightNVR over HTTP and does not
+link against it, so LightNVR's licence does not extend to this repository.
 
