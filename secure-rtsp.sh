@@ -1,17 +1,18 @@
 #!/bin/sh
+# secure-rtsp.sh v2
+#
 # Turn on V380Decoder --secure (RTSP + ONVIF authentication) and keep LightNVR
 # able to read the stream afterwards.
 #
 #   sudo sh /home/axioo/objdet/secure-rtsp.sh
 #
-# What it changes:
+# Changes:
 #   1. adds --secure to the v380decoder unit
-#   2. puts the camera credentials into the LightNVR stream row (url + onvif)
-#   3. tightens the LightNVR database to root-only (it is world-readable now,
-#      and it also stores the admin password hash)
+#   2. writes the camera credentials into the LightNVR stream row (url + onvif)
+#   3. tightens the LightNVR database to root-only (world-readable today, and it
+#      also stores the admin password hash)
 #
-# Recording pauses for roughly 20-40 seconds. Any failed check rolls everything
-# back automatically.
+# Recording pauses for roughly 20-40 seconds. Any failed check rolls back.
 set -eu
 
 UNIT=/etc/systemd/system/v380decoder.service
@@ -20,26 +21,36 @@ DB=/var/lib/lightnvr/data/database/lightnvr.db
 DB_DIR=/var/lib/lightnvr/data/database
 TS=$(date +%Y%m%d%H%M%S)
 
-die() { echo "error: $*" >&2; exit 1; }
+printf 'secure-rtsp.sh v2  (%s)\n\n' "$(md5sum "$0" | cut -d' ' -f1)"
+
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo"
 
 if grep -q -- '--secure' "$UNIT"; then
-    echo "already enabled: --secure is present in $UNIT"
+    echo "already enabled: --secure is already in $UNIT"
     exit 0
 fi
 
-[ -f "$ENV_FILE" ] || die "$ENV_FILE missing; run install-v380-secret.sh first"
-# shellcheck disable=SC1090
-. "$ENV_FILE"
-[ -n "${V380_PASSWORD:-}" ] || die "V380_PASSWORD is empty in $ENV_FILE"
-
+# --- camera password: prefer the running process, fall back to the env file ---
 CAM_USER=74544845
-CAM_PASS=$V380_PASSWORD
+CAM_PASS=""
+PID=$(pgrep -f 'V380Decoder --id' | head -1 || true)
+if [ -n "$PID" ]; then
+    CAM_PASS=$(tr '\0' '\n' < "/proc/$PID/cmdline" | grep -A1 -x -- '--password' | sed -n '2p' || true)
+fi
+if [ -z "$CAM_PASS" ] && [ -r "$ENV_FILE" ]; then
+    CAM_PASS=$(tr -d '\r' < "$ENV_FILE" | sed -n 's/^V380_PASSWORD=//p' | head -1)
+fi
+[ -n "$CAM_PASS" ] || die "could not read the camera password from the running decoder or $ENV_FILE"
+echo "password source: $([ -n "$PID" ] && echo "running process $PID" || echo "$ENV_FILE")"
+
+[ -f "$DB" ] || die "$DB not found"
+systemctl is-active --quiet lightnvr || die "lightnvr is not running; start it first"
 
 echo "1. backups"
 cp -p "$UNIT" "/root/v380decoder.service.bak.$TS"
-python3 - "$DB" "/root/lightnvr.db.bak.$TS" <<'PY'
+if ! python3 - "$DB" "/root/lightnvr.db.bak.$TS" <<'PY'
 import sqlite3, sys
 src, dst = sys.argv[1], sys.argv[2]
 s = sqlite3.connect(src)
@@ -48,12 +59,14 @@ s.backup(d)
 d.close()
 s.close()
 PY
+then
+    die "database backup failed"
+fi
 echo "   unit -> /root/v380decoder.service.bak.$TS"
 echo "   db   -> /root/lightnvr.db.bak.$TS"
 
 rollback() {
-    echo "FAILED: $*" >&2
-    echo "rolling back" >&2
+    printf 'FAILED: %s\nrolling back\n' "$*" >&2
     systemctl stop lightnvr 2>/dev/null || true
     cp -p "/root/v380decoder.service.bak.$TS" "$UNIT"
     cp -p "/root/lightnvr.db.bak.$TS" "$DB"
@@ -62,7 +75,7 @@ rollback() {
     systemctl restart v380decoder
     systemctl start lightnvr
     sleep 3
-    echo "restored previous state; check: systemctl status v380decoder lightnvr" >&2
+    echo "previous state restored; check: systemctl status v380decoder lightnvr" >&2
     exit 1
 }
 
@@ -77,21 +90,25 @@ from urllib.parse import urlsplit, urlunsplit, quote
 db, user, password = sys.argv[1], sys.argv[2], sys.argv[3]
 con = sqlite3.connect(db)
 cur = con.cursor()
-rows = cur.execute("select id, name, url, onvif_username, onvif_password from streams").fetchall()
+rows = cur.execute("select id, name, url, onvif_username from streams").fetchall()
 if not rows:
     raise SystemExit("no streams in database")
 
-for sid, name, url, ou, op in rows:
-    if not url or '@' in url.split('//', 1)[-1].split('/', 1)[0]:
+for sid, name, url, onvif_user in rows:
+    if not url:
+        print(f"   {name}: empty url, skipping")
+        continue
+    host = url.split('//', 1)[-1].split('/', 1)[0]
+    if '@' in host:
         print(f"   {name}: url already carries credentials, skipping")
     else:
         parts = urlsplit(url)
         userinfo = f"{quote(user, safe='')}:{quote(password, safe='')}"
-        netloc = f"{userinfo}@{parts.netloc}"
-        new_url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        new_url = urlunsplit((parts.scheme, f"{userinfo}@{parts.netloc}",
+                              parts.path, parts.query, parts.fragment))
         cur.execute("update streams set url=? where id=?", (new_url, sid))
-        print(f"   {name}: url updated (credentials redacted here)")
-    if not ou:
+        print(f"   {name}: url updated")
+    if not onvif_user:
         cur.execute("update streams set onvif_username=?, onvif_password=? where id=?",
                     (user, password, sid))
         print(f"   {name}: onvif credentials set")
@@ -102,14 +119,16 @@ then
     rollback "database update failed"
 fi
 
-echo "4. tightening database permissions (it holds the admin hash and the camera password)"
+echo "4. tightening database permissions"
 chmod 700 "$DB_DIR"
 chmod 600 "$DB" 2>/dev/null || true
 if [ -f "$DB-wal" ]; then chmod 600 "$DB-wal"; fi
 if [ -f "$DB-shm" ]; then chmod 600 "$DB-shm"; fi
-chmod 700 "$DB_DIR/lightnvr.db.backups" 2>/dev/null || true
-chmod 600 "$DB_DIR"/lightnvr.db.backups/* 2>/dev/null || true
-chmod 600 "$DB_DIR/lightnvr.db.bak" 2>/dev/null || true
+if [ -d "$DB_DIR/lightnvr.db.backups" ]; then
+    chmod 700 "$DB_DIR/lightnvr.db.backups"
+    chmod 600 "$DB_DIR/lightnvr.db.backups"/* 2>/dev/null || true
+fi
+if [ -f "$DB_DIR/lightnvr.db.bak" ]; then chmod 600 "$DB_DIR/lightnvr.db.bak"; fi
 
 echo "5. enabling --secure in the unit"
 sed -i 's#--enable-onvif #--enable-onvif --secure #' "$UNIT"
@@ -125,19 +144,15 @@ echo "7. verifying"
 sleep 2
 RESULT=$(python3 - <<'PY'
 import socket
-
-def rtsp_status():
-    req = "OPTIONS rtsp://127.0.0.1:8999/live RTSP/1.0\r\nCSeq: 1\r\n\r\n"
-    try:
-        s = socket.create_connection(("127.0.0.1", 8999), timeout=6)
-        s.sendall(req.encode())
-        data = s.recv(4096).decode("utf-8", "replace")
-        s.close()
-        return data.split("\r\n", 1)[0]
-    except Exception as exc:
-        return f"error: {exc}"
-
-print(rtsp_status())
+req = "OPTIONS rtsp://127.0.0.1:8999/live RTSP/1.0\r\nCSeq: 1\r\n\r\n"
+try:
+    s = socket.create_connection(("127.0.0.1", 8999), timeout=6)
+    s.sendall(req.encode())
+    data = s.recv(4096).decode("utf-8", "replace")
+    s.close()
+    print(data.split("\r\n", 1)[0])
+except Exception as exc:
+    print(f"error: {exc}")
 PY
 )
 echo "   anonymous OPTIONS -> $RESULT"
@@ -158,9 +173,8 @@ for path in ("/proc/net/tcp", "/proc/net/tcp6"):
             next(fh)
             for line in fh:
                 parts = line.split()
-                if len(parts) > 3 and parts[3] == "01":
-                    if int(parts[2].split(":")[1], 16) == 8999:
-                        ok = True
+                if len(parts) > 3 and parts[3] == "01" and int(parts[2].split(":")[1], 16) == 8999:
+                    ok = True
     except FileNotFoundError:
         pass
 sys.exit(0 if ok else 1)
@@ -171,19 +185,20 @@ PY
     fi
     sleep 1
 done
-[ "$CONNECTED" -eq 1 ] || rollback "no established connection to :8999; credentials are probably not being accepted"
+[ "$CONNECTED" -eq 1 ] || rollback "no established connection to :8999; the stored credentials are probably rejected"
 echo "   LightNVR is connected to the authenticated stream"
 
 systemctl is-active --quiet lightnvr || rollback "lightnvr is not active"
 
 echo
 echo "done"
-echo "  unit: $(grep -o -- '--secure' "$UNIT" | head -1) present"
-echo "  db  : $(stat -c '%A %U:%G' "$DB")"
+echo "  unit : --secure present"
+echo "  db   : $(stat -c '%A %U:%G' "$DB")"
 ss -ltn | grep 8999 || true
 echo
 echo "rollback, if ever needed:"
 echo "  sudo cp /root/v380decoder.service.bak.$TS /etc/systemd/system/v380decoder.service"
-echo "  sudo systemctl stop lightnvr && sudo cp /root/lightnvr.db.bak.$TS $DB && rm -f $DB-wal $DB-shm"
+echo "  sudo systemctl stop lightnvr"
+echo "  sudo cp /root/lightnvr.db.bak.$TS $DB && sudo rm -f $DB-wal $DB-shm"
 echo "  sudo systemctl daemon-reload && sudo systemctl restart v380decoder && sudo systemctl start lightnvr"
 
