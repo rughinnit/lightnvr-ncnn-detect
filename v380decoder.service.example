@@ -1,0 +1,21 @@
+[Unit]
+Description=V380 Decoder RTSP Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/axioo/v380decoder
+EnvironmentFile=/etc/v380decoder/v380.env
+ExecStart=/home/axioo/v380decoder/V380Decoder --id 74544845 --username 74544845 --password ${V380_PASSWORD} --ip 192.168.1.102 --debug --enable-onvif --output rtsp --rtsp-port 8999
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=5s
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+

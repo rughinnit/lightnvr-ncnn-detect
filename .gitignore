@@ -1,0 +1,22 @@
+# build outputs
+nanodet_worker
+nanodet_worker41
+bench_det
+bench_det41
+ncnn/
+*.o
+*.log
+
+# fetched assets (see fetch-models.sh)
+models/*
+images/
+
+# runtime state
+tmp/
+
+# secrets
+v380.env
+
+# python
+__pycache__/
+*.pyc

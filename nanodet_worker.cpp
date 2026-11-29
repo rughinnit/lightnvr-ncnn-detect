@@ -1,0 +1,355 @@
+// nanodet_worker.cpp - persistent NanoDet-m inference worker for LightNVR
+//
+// Protocol: one request per stdin line, "<threshold> <base64-jpeg>".
+// One response per stdout line: {"detections":[{label,confidence,x_min,y_min,x_max,y_max},...]}
+// Coordinates are normalized 0-1, confidence 0-1, matching the
+// light-object-detect wire format used by LightNVR's api detection engine.
+//
+// Model: nanodet_m (ncnn, COCO 80 classes), input 320x320, letterboxed.
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cfloat>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <iostream>
+
+#include "simpleocv.h"
+#include "net.h"
+
+struct Object
+{
+    float x, y, w, h;
+    int label;
+    float prob;
+};
+
+static const char* class_names[] = {
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light",
+    "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
+    "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
+    "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove", "skateboard", "surfboard",
+    "tennis racket", "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch",
+    "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
+    "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
+    "hair drier", "toothbrush"
+};
+static const int num_class_names = (int)(sizeof(class_names) / sizeof(class_names[0]));
+
+static float intersection_area(const Object& a, const Object& b)
+{
+    float x0 = std::max(a.x, b.x);
+    float y0 = std::max(a.y, b.y);
+    float x1 = std::min(a.x + a.w, b.x + b.w);
+    float y1 = std::min(a.y + a.h, b.y + b.h);
+    if (x1 < x0 || y1 < y0) return 0.f;
+    return (x1 - x0) * (y1 - y0);
+}
+
+static void qsort_descent_inplace(std::vector<Object>& objects, int left, int right)
+{
+    int i = left;
+    int j = right;
+    float p = objects[(left + right) / 2].prob;
+
+    while (i <= j)
+    {
+        while (objects[i].prob > p) i++;
+        while (objects[j].prob < p) j--;
+        if (i <= j)
+        {
+            std::swap(objects[i], objects[j]);
+            i++;
+            j--;
+        }
+    }
+    if (left < j) qsort_descent_inplace(objects, left, j);
+    if (i < right) qsort_descent_inplace(objects, i, right);
+}
+
+static void nms_sorted_bboxes(const std::vector<Object>& objects, std::vector<int>& picked, float nms_threshold)
+{
+    picked.clear();
+    const int n = (int)objects.size();
+    std::vector<float> areas(n);
+    for (int i = 0; i < n; i++)
+        areas[i] = objects[i].w * objects[i].h;
+
+    for (int i = 0; i < n; i++)
+    {
+        const Object& a = objects[i];
+        int keep = 1;
+        for (int j = 0; j < (int)picked.size(); j++)
+        {
+            const Object& b = objects[picked[j]];
+            float inter_area = intersection_area(a, b);
+            float union_area = areas[i] + areas[picked[j]] - inter_area;
+            if (union_area > 0.f && inter_area / union_area > nms_threshold)
+                keep = 0;
+        }
+        if (keep) picked.push_back(i);
+    }
+}
+
+static void generate_proposals(const ncnn::Mat& cls_pred, const ncnn::Mat& dis_pred, int stride,
+                               const ncnn::Mat& in_pad, float prob_threshold, std::vector<Object>& objects)
+{
+    const int num_grid = cls_pred.h;
+
+    int num_grid_x;
+    int num_grid_y;
+    if (in_pad.w > in_pad.h)
+    {
+        num_grid_x = in_pad.w / stride;
+        num_grid_y = num_grid / num_grid_x;
+    }
+    else
+    {
+        num_grid_y = in_pad.h / stride;
+        num_grid_x = num_grid / num_grid_y;
+    }
+
+    const int num_class = cls_pred.w;
+    const int reg_max_1 = dis_pred.w / 4;
+
+    for (int i = 0; i < num_grid_y; i++)
+    {
+        for (int j = 0; j < num_grid_x; j++)
+        {
+            const int idx = i * num_grid_x + j;
+            const float* scores = cls_pred.row(idx);
+
+            int label = -1;
+            float score = -FLT_MAX;
+            for (int k = 0; k < num_class; k++)
+            {
+                if (scores[k] > score)
+                {
+                    label = k;
+                    score = scores[k];
+                }
+            }
+
+            if (score >= prob_threshold)
+            {
+                ncnn::Mat bbox_pred(reg_max_1, 4, (void*)dis_pred.row(idx));
+                {
+                    ncnn::Layer* softmax = ncnn::create_layer("Softmax");
+                    ncnn::ParamDict pd;
+                    pd.set(0, 1);
+                    pd.set(1, 1);
+                    softmax->load_param(pd);
+
+                    ncnn::Option opt;
+                    opt.num_threads = 1;
+                    opt.use_packing_layout = false;
+                    softmax->create_pipeline(opt);
+                    softmax->forward_inplace(bbox_pred, opt);
+                    softmax->destroy_pipeline(opt);
+                    delete softmax;
+                }
+
+                float pred_ltrb[4];
+                for (int k = 0; k < 4; k++)
+                {
+                    float dis = 0.f;
+                    const float* dis_after_sm = bbox_pred.row(k);
+                    for (int l = 0; l < reg_max_1; l++)
+                        dis += l * dis_after_sm[l];
+                    pred_ltrb[k] = dis * stride;
+                }
+
+                float pb_cx = (j + 0.5f) * stride;
+                float pb_cy = (i + 0.5f) * stride;
+
+                Object obj;
+                obj.x = pb_cx - pred_ltrb[0];
+                obj.y = pb_cy - pred_ltrb[1];
+                obj.w = pred_ltrb[0] + pred_ltrb[2];
+                obj.h = pred_ltrb[1] + pred_ltrb[3];
+                obj.label = label;
+                obj.prob = score;
+                objects.push_back(obj);
+            }
+        }
+    }
+}
+
+static const char b64chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static bool base64_decode(const std::string& in, std::vector<unsigned char>& out)
+{
+    int tbl[256];
+    for (int i = 0; i < 256; i++) tbl[i] = -1;
+    for (int i = 0; i < 64; i++) tbl[(unsigned char)b64chars[i]] = i;
+
+    out.clear();
+    out.reserve(in.size() * 3 / 4 + 4);
+    int val = 0, bits = 0;
+    for (size_t i = 0; i < in.size(); i++)
+    {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '=') break;
+        if (c == '\r' || c == '\n' || c == ' ') continue;
+        int d = tbl[c];
+        if (d < 0) return false;
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            out.push_back((unsigned char)((val >> bits) & 0xFF));
+        }
+    }
+    return true;
+}
+
+int main(int argc, char** argv)
+{
+    const char* param_path = argc > 1 ? argv[1] : "nanodet_m.param";
+    const char* bin_path = argc > 2 ? argv[2] : "nanodet_m.bin";
+    int num_threads = argc > 3 ? atoi(argv[3]) : 2;
+
+    ncnn::Net net;
+    net.opt.use_vulkan_compute = false;
+    net.opt.num_threads = num_threads;
+    net.opt.use_packing_layout = true;
+
+    if (net.load_param(param_path) != 0)
+    {
+        fprintf(stderr, "load_param failed: %s\n", param_path);
+        return 1;
+    }
+    if (net.load_model(bin_path) != 0)
+    {
+        fprintf(stderr, "load_model failed: %s\n", bin_path);
+        return 1;
+    }
+
+    fprintf(stderr, "nanodet_worker ready: %s, threads=%d\n", param_path, num_threads);
+
+    const int target_size = 320;
+    const float nms_threshold = 0.5f;
+
+    std::string line;
+    while (std::getline(std::cin, line))
+    {
+        if (line.empty()) continue;
+
+        float prob_threshold = 0.4f;
+        std::string payload = line;
+
+        size_t sp = line.find(' ');
+        if (sp != std::string::npos)
+        {
+            prob_threshold = (float)atof(line.substr(0, sp).c_str());
+            payload = line.substr(sp + 1);
+        }
+
+        std::vector<unsigned char> jpeg;
+        if (!base64_decode(payload, jpeg) || jpeg.empty())
+        {
+            printf("{\"error\":\"bad base64\"}\n");
+            fflush(stdout);
+            continue;
+        }
+
+        cv::Mat bgr = cv::imdecode(jpeg, 1);
+        if (bgr.empty())
+        {
+            printf("{\"error\":\"jpeg decode failed\"}\n");
+            fflush(stdout);
+            continue;
+        }
+
+        int width = bgr.cols;
+        int height = bgr.rows;
+
+        int w = width;
+        int h = height;
+        float scale = 1.f;
+        if (w > h)
+        {
+            scale = (float)target_size / w;
+            w = target_size;
+            h = (int)(h * scale);
+        }
+        else
+        {
+            scale = (float)target_size / h;
+            h = target_size;
+            w = (int)(w * scale);
+        }
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+
+        ncnn::Mat in = ncnn::Mat::from_pixels_resize(bgr.data, ncnn::Mat::PIXEL_BGR, width, height, w, h);
+
+        int wpad = (w + 31) / 32 * 32 - w;
+        int hpad = (h + 31) / 32 * 32 - h;
+        ncnn::Mat in_pad;
+        ncnn::copy_make_border(in, in_pad, hpad / 2, hpad - hpad / 2, wpad / 2, wpad - wpad / 2,
+                               ncnn::BORDER_CONSTANT, 0.f);
+
+        const float mean_vals[3] = {103.53f, 116.28f, 123.675f};
+        const float norm_vals[3] = {0.017429f, 0.017507f, 0.017125f};
+        in_pad.substract_mean_normalize(mean_vals, norm_vals);
+
+        std::vector<Object> proposals;
+        {
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("input.1", in_pad);
+
+            const int strides[3] = {8, 16, 32};
+            const char* cls_names[3] = {"792", "814", "836"};
+            const char* dis_names[3] = {"795", "817", "839"};
+
+            for (int s = 0; s < 3; s++)
+            {
+                ncnn::Mat cls_pred, dis_pred;
+                ex.extract(cls_names[s], cls_pred);
+                ex.extract(dis_names[s], dis_pred);
+                std::vector<Object> part;
+                generate_proposals(cls_pred, dis_pred, strides[s], in_pad, prob_threshold, part);
+                proposals.insert(proposals.end(), part.begin(), part.end());
+            }
+        }
+
+        if (!proposals.empty())
+            qsort_descent_inplace(proposals, 0, (int)proposals.size() - 1);
+
+        std::vector<int> picked;
+        nms_sorted_bboxes(proposals, picked, nms_threshold);
+
+        // map padded coordinates back to the source frame and normalize
+        printf("{\"detections\":[");
+        int written = 0;
+        for (size_t i = 0; i < picked.size(); i++)
+        {
+            const Object& obj = proposals[picked[i]];
+            float x0 = (obj.x - wpad / 2.f) / (float)w;
+            float y0 = (obj.y - hpad / 2.f) / (float)h;
+            float x1 = (obj.x + obj.w - wpad / 2.f) / (float)w;
+            float y1 = (obj.y + obj.h - hpad / 2.f) / (float)h;
+
+            x0 = std::max(0.f, std::min(1.f, x0));
+            y0 = std::max(0.f, std::min(1.f, y0));
+            x1 = std::max(0.f, std::min(1.f, x1));
+            y1 = std::max(0.f, std::min(1.f, y1));
+            if (x1 <= x0 || y1 <= y0) continue;
+
+            const char* label = (obj.label >= 0 && obj.label < num_class_names) ? class_names[obj.label] : "object";
+            printf("%s{\"label\":\"%s\",\"confidence\":%.4f,\"x_min\":%.5f,\"y_min\":%.5f,\"x_max\":%.5f,\"y_max\":%.5f}",
+                   written ? "," : "", label, obj.prob, x0, y0, x1, y1);
+            written++;
+        }
+        printf("]}\n");
+        fflush(stdout);
+    }
+
+    return 0;
+}
+

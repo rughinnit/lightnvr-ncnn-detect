@@ -1,0 +1,21 @@
+[Unit]
+Description=ncnn NanoDet detection API for LightNVR (light-object-detect compatible)
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=axioo
+Group=axioo
+WorkingDirectory=/home/axioo/objdet
+ExecStart=/usr/bin/python3 /home/axioo/objdet/detectd.py
+Restart=always
+RestartSec=3
+Environment=DETECTD_HOST=127.0.0.1
+Environment=DETECTD_PORT=9001
+Environment=DETECTD_THREADS=2
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+
