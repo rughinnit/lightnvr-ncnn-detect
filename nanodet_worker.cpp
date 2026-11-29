@@ -292,7 +292,7 @@ int main(int argc, char** argv)
     const std::string model = argc > 4 ? argv[4] : "nanodet";
     const bool is_yolo11 = (model == "yolo11");
 
-    const int target_size = is_yolo11 ? 640 : 320;
+    const int target_size = argc > 5 ? atoi(argv[5]) : (is_yolo11 ? 640 : 320);
     const float nms_threshold = is_yolo11 ? 0.45f : 0.5f;
     const int max_stride = 32;
 
