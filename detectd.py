@@ -55,6 +55,12 @@ MODEL_PARAM = os.environ.get("DETECTD_PARAM", os.path.join(BASE_DIR, _default_pa
 MODEL_BIN = os.environ.get("DETECTD_BIN", os.path.join(BASE_DIR, _default_bin))
 
 MAX_BODY = 24 * 1024 * 1024
+CAPTURE_DIR = os.environ.get("DETECTD_CAPTURE_DIR", os.path.join(BASE_DIR, "night-frames"))
+CAPTURE_MAX = 100
+CAPTURE_EVERY = 15.0
+
+_capture_count = 0
+_capture_last = 0.0
 
 _lock = threading.Lock()
 _proc: subprocess.Popen | None = None
@@ -211,9 +217,26 @@ class Handler(BaseHTTPRequestHandler):
         if len(raw) > 6:
             labels += f", +{len(raw) - 6} more"
 
+        night = bool(reply.get("night"))
+        motion = float(reply.get("motion", 0.0))
+        used_thr = float(reply.get("threshold", threshold))
+
+        global _capture_count, _capture_last
+        if night and _capture_count < CAPTURE_MAX and (time.time() - _capture_last) > CAPTURE_EVERY:
+            try:
+                os.makedirs(CAPTURE_DIR, exist_ok=True)
+                name = time.strftime("night_%Y%m%d_%H%M%S.jpg")
+                with open(os.path.join(CAPTURE_DIR, name), "wb") as fh:
+                    fh.write(jpeg)
+                _capture_count += 1
+                _capture_last = time.time()
+            except Exception as exc:  # noqa: BLE001
+                print(f"detectd: capture failed: {exc}", file=sys.stderr, flush=True)
+
         elapsed = (time.monotonic() - started) * 1000.0
         print(
-            f"detectd: {len(jpeg)} B -> raw {len(raw)} [{labels}] kept {len(dets)} in {elapsed:.0f} ms",
+            f"detectd: {len(jpeg)} B night={night} motion={motion:.4f} thr={used_thr:.2f} "
+            f"-> raw {len(raw)} [{labels}] kept {len(dets)} in {elapsed:.0f} ms",
             file=sys.stderr,
             flush=True,
         )

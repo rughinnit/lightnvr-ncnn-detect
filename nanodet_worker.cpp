@@ -121,6 +121,98 @@ static void softmax_inplace(ncnn::Mat& m)
     delete softmax;
 }
 
+// ------------------------------------------------------- frame conditions
+struct FrameStats
+{
+    float luma;    // mean luma 0-255
+    float motion;  // mean abs difference against the previous frame, 0-1
+};
+
+static float mean_luma(const cv::Mat& bgr)
+{
+    const int w = bgr.cols;
+    const int h = bgr.rows;
+    double sum = 0;
+    long n = 0;
+    for (int y = 0; y < h; y += 4)
+    {
+        const unsigned char* row = (const unsigned char*)bgr.data + (size_t)y * w * 3;
+        for (int x = 0; x < w; x += 4)
+        {
+            const unsigned char* p = row + x * 3;
+            sum += 0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2];
+            n++;
+        }
+    }
+    return n ? (float)(sum / n) : 0.f;
+}
+
+// linear contrast stretch towards a target mean, capped so highlights survive
+static void stretch_contrast(cv::Mat& bgr, float luma)
+{
+    if (luma <= 1.f) return;
+    float gain = 110.f / luma;
+    if (gain > 3.0f) gain = 3.0f;
+    if (gain < 1.05f) return;
+
+    const int total = bgr.cols * bgr.rows * 3;
+    unsigned char* p = (unsigned char*)bgr.data;
+    for (int i = 0; i < total; i++)
+    {
+        int v = (int)(p[i] * gain + 0.5f);
+        p[i] = (unsigned char)(v > 255 ? 255 : v);
+    }
+}
+
+#define THUMB 64
+static unsigned char prev_thumb[THUMB * THUMB];
+static bool have_prev = false;
+
+static float motion_score(const cv::Mat& bgr)
+{
+    const int w = bgr.cols;
+    const int h = bgr.rows;
+    unsigned char cur[THUMB * THUMB];
+
+    for (int ty = 0; ty < THUMB; ty++)
+    {
+        int y0 = ty * h / THUMB;
+        int y1 = (ty + 1) * h / THUMB;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int tx = 0; tx < THUMB; tx++)
+        {
+            int x0 = tx * w / THUMB;
+            int x1 = (tx + 1) * w / THUMB;
+            if (x1 <= x0) x1 = x0 + 1;
+            double sum = 0;
+            long n = 0;
+            for (int y = y0; y < y1; y += 2)
+            {
+                const unsigned char* row = (const unsigned char*)bgr.data + (size_t)y * w * 3;
+                for (int x = x0; x < x1; x += 2)
+                {
+                    const unsigned char* p = row + x * 3;
+                    sum += 0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2];
+                    n++;
+                }
+            }
+            cur[ty * THUMB + tx] = (unsigned char)(n ? sum / n : 0);
+        }
+    }
+
+    float m = 0.f;
+    if (have_prev)
+    {
+        long d = 0;
+        for (int i = 0; i < THUMB * THUMB; i++)
+            d += abs((int)cur[i] - (int)prev_thumb[i]);
+        m = (float)d / (THUMB * THUMB) / 255.f;
+    }
+    memcpy(prev_thumb, cur, sizeof(cur));
+    have_prev = true;
+    return m;
+}
+
 // ------------------------------------------------------------------ nanodet
 static void nanodet_proposals(const ncnn::Mat& cls_pred, const ncnn::Mat& dis_pred, int stride,
                               const ncnn::Mat& in_pad, float prob_threshold, std::vector<Object>& objects)
@@ -320,15 +412,16 @@ int main(int argc, char** argv)
     {
         if (line.empty()) continue;
 
-        float prob_threshold = 0.4f;
+        float requested = 0.4f;
         std::string payload = line;
 
         size_t sp = line.find(' ');
         if (sp != std::string::npos)
         {
-            prob_threshold = (float)atof(line.substr(0, sp).c_str());
+            requested = (float)atof(line.substr(0, sp).c_str());
             payload = line.substr(sp + 1);
         }
+        float prob_threshold = requested;
 
         std::vector<unsigned char> jpeg;
         if (!base64_decode(payload, jpeg) || jpeg.empty())
@@ -345,6 +438,17 @@ int main(int argc, char** argv)
             fflush(stdout);
             continue;
         }
+
+        float luma = mean_luma(bgr);
+        float motion = motion_score(bgr);
+        const bool night = (luma < 60.f);
+
+        if (night) stretch_contrast(bgr, luma);
+
+        // policy: strict in daylight, looser at night, loosest when something moved
+        float policy = night ? 0.25f : 0.35f;
+        if (motion > 0.02f) policy = night ? 0.15f : 0.28f;
+        prob_threshold = policy > requested ? policy : requested;
 
         int width = bgr.cols;
         int height = bgr.rows;
@@ -458,7 +562,8 @@ int main(int argc, char** argv)
                    written ? "," : "", label, obj.prob, x0, y0, x1, y1);
             written++;
         }
-        printf("]}\n");
+        printf("],\"night\":%s,\"motion\":%.4f,\"threshold\":%.3f}\n",
+               night ? "true" : "false", motion, prob_threshold);
         fflush(stdout);
     }
 
