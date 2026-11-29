@@ -51,7 +51,9 @@ rollback() {
     cp -p "/root/lightnvr.db.bak2.$TS" "$DB"
     rm -f "$DB-wal" "$DB-shm"
     cp -p "/root/v380decoder.service.bak2.$TS" "$UNIT"
-    [ -f "/root/detectd.service.bak.$TS" ] && cp -p "/root/detectd.service.bak.$TS" "$DETECTD_UNIT"
+    if [ -f "/root/detectd.service.bak.$TS" ]; then
+        cp -p "/root/detectd.service.bak.$TS" "$DETECTD_UNIT"
+    fi
     cp -p "/root/fstab.bak.$TS" "$FSTAB"
     /usr/sbin/nft delete table inet lightnvr_portguard 2>/dev/null || true
     systemctl disable --now lightnvr-portguard 2>/dev/null || true
