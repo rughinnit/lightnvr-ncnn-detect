@@ -204,13 +204,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send(422, reply)
             return
 
-        dets = reply.get("detections", [])
-        if allowed:
-            dets = [d for d in dets if d.get("label") in allowed]
+        raw = reply.get("detections", [])
+        dets = [d for d in raw if d.get("label") in allowed] if allowed else raw
+
+        labels = ", ".join(f"{d.get('label')}:{d.get('confidence', 0):.2f}" for d in raw[:6])
+        if len(raw) > 6:
+            labels += f", +{len(raw) - 6} more"
 
         elapsed = (time.monotonic() - started) * 1000.0
         print(
-            f"detectd: {len(jpeg)} B -> {len(dets)} detections in {elapsed:.0f} ms",
+            f"detectd: {len(jpeg)} B -> raw {len(raw)} [{labels}] kept {len(dets)} in {elapsed:.0f} ms",
             file=sys.stderr,
             flush=True,
         )
