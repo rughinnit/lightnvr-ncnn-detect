@@ -121,13 +121,7 @@ static void softmax_inplace(ncnn::Mat& m)
     delete softmax;
 }
 
-// ------------------------------------------------------- frame conditions
-struct FrameStats
-{
-    float luma;    // mean luma 0-255
-    float motion;  // mean abs difference against the previous frame, 0-1
-};
-
+// ------------------------------------------------------- frame brightness
 static float mean_luma(const cv::Mat& bgr)
 {
     const int w = bgr.cols;
@@ -147,7 +141,8 @@ static float mean_luma(const cv::Mat& bgr)
     return n ? (float)(sum / n) : 0.f;
 }
 
-// linear contrast stretch towards a target mean, capped so highlights survive
+// linear contrast stretch towards a target mean; used on dark frames only, and
+// capped so daylight frames are left untouched
 static void stretch_contrast(cv::Mat& bgr, float luma)
 {
     if (luma <= 1.f) return;
@@ -162,55 +157,6 @@ static void stretch_contrast(cv::Mat& bgr, float luma)
         int v = (int)(p[i] * gain + 0.5f);
         p[i] = (unsigned char)(v > 255 ? 255 : v);
     }
-}
-
-#define THUMB 64
-static unsigned char prev_thumb[THUMB * THUMB];
-static bool have_prev = false;
-
-static float motion_score(const cv::Mat& bgr)
-{
-    const int w = bgr.cols;
-    const int h = bgr.rows;
-    unsigned char cur[THUMB * THUMB];
-
-    for (int ty = 0; ty < THUMB; ty++)
-    {
-        int y0 = ty * h / THUMB;
-        int y1 = (ty + 1) * h / THUMB;
-        if (y1 <= y0) y1 = y0 + 1;
-        for (int tx = 0; tx < THUMB; tx++)
-        {
-            int x0 = tx * w / THUMB;
-            int x1 = (tx + 1) * w / THUMB;
-            if (x1 <= x0) x1 = x0 + 1;
-            double sum = 0;
-            long n = 0;
-            for (int y = y0; y < y1; y += 2)
-            {
-                const unsigned char* row = (const unsigned char*)bgr.data + (size_t)y * w * 3;
-                for (int x = x0; x < x1; x += 2)
-                {
-                    const unsigned char* p = row + x * 3;
-                    sum += 0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2];
-                    n++;
-                }
-            }
-            cur[ty * THUMB + tx] = (unsigned char)(n ? sum / n : 0);
-        }
-    }
-
-    float m = 0.f;
-    if (have_prev)
-    {
-        long d = 0;
-        for (int i = 0; i < THUMB * THUMB; i++)
-            d += abs((int)cur[i] - (int)prev_thumb[i]);
-        m = (float)d / (THUMB * THUMB) / 255.f;
-    }
-    memcpy(prev_thumb, cur, sizeof(cur));
-    have_prev = true;
-    return m;
 }
 
 // ------------------------------------------------------------------ nanodet
@@ -440,15 +386,11 @@ int main(int argc, char** argv)
         }
 
         float luma = mean_luma(bgr);
-        float motion = motion_score(bgr);
         const bool night = (luma < 60.f);
-
         if (night) stretch_contrast(bgr, luma);
 
-        // policy: strict in daylight, looser at night, loosest when something moved
-        float policy = night ? 0.25f : 0.35f;
-        if (motion > 0.02f) policy = night ? 0.15f : 0.28f;
-        prob_threshold = policy > requested ? policy : requested;
+        // one fixed threshold; the per-stream value may raise it, never lower it
+        prob_threshold = requested > 0.25f ? requested : 0.25f;
 
         int width = bgr.cols;
         int height = bgr.rows;
@@ -562,8 +504,8 @@ int main(int argc, char** argv)
                    written ? "," : "", label, obj.prob, x0, y0, x1, y1);
             written++;
         }
-        printf("],\"night\":%s,\"motion\":%.4f,\"threshold\":%.3f}\n",
-               night ? "true" : "false", motion, prob_threshold);
+        printf("],\"night\":%s,\"threshold\":%.3f}\n",
+               night ? "true" : "false", prob_threshold);
         fflush(stdout);
     }
 

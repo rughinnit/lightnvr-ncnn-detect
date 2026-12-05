@@ -218,7 +218,6 @@ class Handler(BaseHTTPRequestHandler):
             labels += f", +{len(raw) - 6} more"
 
         night = bool(reply.get("night"))
-        motion = float(reply.get("motion", 0.0))
         used_thr = float(reply.get("threshold", threshold))
 
         global _capture_count, _capture_last
@@ -235,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
 
         elapsed = (time.monotonic() - started) * 1000.0
         print(
-            f"detectd: {len(jpeg)} B night={night} motion={motion:.4f} thr={used_thr:.2f} "
+            f"detectd: {len(jpeg)} B night={night} thr={used_thr:.2f} "
             f"-> raw {len(raw)} [{labels}] kept {len(dets)} in {elapsed:.0f} ms",
             file=sys.stderr,
             flush=True,
