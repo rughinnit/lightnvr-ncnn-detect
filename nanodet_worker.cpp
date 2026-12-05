@@ -389,8 +389,11 @@ int main(int argc, char** argv)
         const bool night = (luma < 60.f);
         if (night) stretch_contrast(bgr, luma);
 
-        // one fixed threshold; the per-stream value may raise it, never lower it
-        prob_threshold = requested > 0.25f ? requested : 0.25f;
+        // the threshold is LightNVR's decision; use it as sent, only guarding
+        // against nonsense values
+        prob_threshold = requested;
+        if (prob_threshold < 0.01f) prob_threshold = 0.01f;
+        if (prob_threshold > 0.99f) prob_threshold = 0.99f;
 
         int width = bgr.cols;
         int height = bgr.rows;
