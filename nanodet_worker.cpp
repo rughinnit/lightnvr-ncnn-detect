@@ -358,19 +358,16 @@ int main(int argc, char** argv)
     {
         if (line.empty()) continue;
 
+        float requested = 0.4f;
         std::string payload = line;
 
         size_t sp = line.find(' ');
         if (sp != std::string::npos)
         {
+            requested = (float)atof(line.substr(0, sp).c_str());
             payload = line.substr(sp + 1);
         }
-
-        // report everything the model has any confidence in; the threshold
-        // decision belongs to LightNVR. 0.01 is a volume guard, not a filter:
-        // below it the scores are indistinguishable from noise, and a literal
-        // zero would put ~8400 anchors through NMS every frame.
-        float prob_threshold = 0.01f;
+        float prob_threshold = requested;
 
         std::vector<unsigned char> jpeg;
         if (!base64_decode(payload, jpeg) || jpeg.empty())
@@ -392,6 +389,11 @@ int main(int argc, char** argv)
         const bool night = (luma < 60.f);
         if (night) stretch_contrast(bgr, luma);
 
+        // the threshold is LightNVR's decision; use it as sent, only guarding
+        // against nonsense values
+        prob_threshold = requested;
+        if (prob_threshold < 0.01f) prob_threshold = 0.01f;
+        if (prob_threshold > 0.99f) prob_threshold = 0.99f;
 
         int width = bgr.cols;
         int height = bgr.rows;
