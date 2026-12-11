@@ -7,7 +7,7 @@
 set -eu
 
 NCNN_REPO=${NCNN_REPO:-https://github.com/Tencent/ncnn.git}
-NCNN_COMMIT=e8a008917ed6e477b14abf48ccb3a95fe6a778f6
+NCNN_COMMIT=${NCNN_COMMIT:-e8a008917ed6e477b14abf48ccb3a95fe6a778f6}
 JOBS=${JOBS:-2}
 
 cd "$(dirname "$0")"

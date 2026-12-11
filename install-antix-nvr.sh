@@ -97,10 +97,21 @@ if [ ! -d "$OBJ/.git" ]; then
     git clone --depth 1 https://github.com/rughinnit/lightnvr-ncnn-detect.git "$OBJ"
     chown -R "$NVR_USER:$NVR_USER" "$OBJ"
 fi
-[ -x "$OBJ/nanodet_worker" ] || {
-    echo "   building ncnn (this is the slow part)"
-    su -s /bin/sh -c "cd '$OBJ' && JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3
-}
+if [ ! -x "$OBJ/nanodet_worker" ]; then
+    # newest ncnn release tag first; if the worker fails to build against it,
+    # fall back to the commit this repo is known good with.
+    TAG=$(curl -s --max-time 15 https://api.github.com/repos/Tencent/ncnn/releases/latest \
+          | tr ',' '\n' | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4 | head -1)
+    echo "   building ncnn (tag: ${TAG:-pinned commit}) ??? this is the slow part"
+    if [ -n "$TAG" ]; then
+        if ! su -s /bin/sh -c "cd '$OBJ' && NCNN_COMMIT='$TAG' JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3; then
+            echo "   build failed against $TAG, falling back to the pinned commit"
+            su -s /bin/sh -c "cd '$OBJ' && JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3
+        fi
+    else
+        su -s /bin/sh -c "cd '$OBJ' && JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3
+    fi
+fi
 su -s /bin/sh -c "cd '$OBJ' && ./fetch-models.sh" "$NVR_USER" 2>&1 | tail -2
 
 log "5. runit services"
@@ -173,6 +184,20 @@ for s in lightnvr detectd portguard multicast-route; do
 done
 
 log "6. camera decoder"
+if [ ! -x "$NVR_HOME/v380decoder/V380Decoder" ]; then
+    VURL=$(curl -s --max-time 20 https://api.github.com/repos/PyanSofyan/V380Decoder/releases/latest \
+           | tr ',' '\n' | grep -o 'https://[^"]*linux-x64.tar.gz' | head -1)
+    if [ -n "$VURL" ]; then
+        echo "   fetching $VURL"
+        install -d "$NVR_HOME/v380decoder"
+        curl -sSL -o /tmp/v380.tar.gz "$VURL"
+        tar xzf /tmp/v380.tar.gz -C "$NVR_HOME/v380decoder"
+        chmod +x "$NVR_HOME/v380decoder/V380Decoder"
+        chown -R "$NVR_USER:$NVR_USER" "$NVR_HOME/v380decoder"
+    else
+        echo "   could not resolve a V380Decoder release; place the binary in $NVR_HOME/v380decoder"
+    fi
+fi
 if [ -n "$CAM_ID" ] && [ -n "$CAM_PASS" ] && [ -n "$CAM_IP" ]; then
     install -d -m 700 /etc/v380decoder
     printf 'V380_PASSWORD=%s\n' "$CAM_PASS" > /etc/v380decoder/v380.env
@@ -258,6 +283,16 @@ echo "   web UI:   $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://
 /sbin/ip route show 239.0.0.0/8 2>/dev/null | sed 's/^/   multicast: /'
 echo "   detection cycles logged: $(grep -c 'Running detection' /var/log/lightnvr/current 2>/dev/null)"
 echo "   snapshot failures logged: $(grep -c 'Failed to fetch snapshot' /var/log/lightnvr/current 2>/dev/null)"
+
+log "10. software stack in place"
+echo "   LightNVR:   $(lightnvr --version 2>/dev/null | head -1)"
+echo "   ffmpeg:     $(ffmpeg -version 2>/dev/null | head -1 | cut -d' ' -f1-3)"
+echo "   ncnn:       $(git -C "$OBJ/ncnn" rev-parse --short HEAD 2>/dev/null) $(git -C "$OBJ/ncnn" describe --tags --always 2>/dev/null)"
+echo "   compiler:   $(gcc --version 2>/dev/null | head -1)"
+echo "   python:     $(python3 -V 2>&1)"
+echo "   worker:     $(ls -l "$OBJ/nanodet_worker" 2>/dev/null | awk '{print $5 " bytes, " $6 " " $7}')"
+echo "   models:     $(ls "$OBJ/models" 2>/dev/null | tr '\n' ' ')"
+echo "   V380Decoder: $(ls -l "$NVR_HOME/v380decoder/V380Decoder" 2>/dev/null | awk '{print $5 " bytes"}')"
 
 log "done"
 cat <<EOF
