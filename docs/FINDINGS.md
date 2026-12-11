@@ -19,14 +19,33 @@ unhandled: the process aborts, systemd restarts it after five seconds, and it
 aborts again. The RTSP server then exists only a few seconds at a time and the
 camera appears to disconnect continuously.
 
-Fixes, either is sufficient:
+The trigger was measured directly. All 27,060 aborts belonged to a single boot
+(9 Dec 13:28 to 11 Dec 18:21), and the loop stopped the second the WiFi device
+reached CONNECTED_GLOBAL:
+
+```
+09 Dec 13:28:58   first abort
+11 Dec 18:21:02   NetworkManager: wlx...: activated, CONNECTED_GLOBAL
+11 Dec 18:21:01   last abort
+11 Dec 18:21:06   restart joins successfully, zero aborts afterwards
+```
+
+Because the wired interface is `never-default`, a WiFi outage leaves the host
+with no default route, so `JoinMulticastGroup` throws. The camera then becomes
+unreachable whenever WiFi is down, even though the camera is on the wired LAN
+and does not use WiFi at all.
+
+Fix, in order of preference:
 
 ```sh
-# drop the flag if PTZ is not needed
-sed -i 's/--enable-onvif //' /etc/systemd/system/v380decoder.service
-# or pin multicast to the camera interface
+# correct: make multicast follow the camera interface, WiFi independent
 ip route add 239.0.0.0/8 dev enp0s4
+# acceptable fallback if PTZ is not wanted
+sed -i 's/--enable-onvif //' /etc/systemd/system/v380decoder.service
 ```
+
+Dropping the flag removes the symptom but leaves the node dependent on WiFi for
+a service it should not need, so it is the second choice, not the first.
 
 The same exception appears at boot when the unit starts before DHCP has given
 the camera interface an address. There the fix is ordering, not routing:

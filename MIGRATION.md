@@ -53,12 +53,18 @@ the default route, which here is WiFi. When that join fails the exception is
 unhandled and the process aborts; systemd restarts it after 5 s, so it loops
 every ~7 s and the camera appears disconnected. Observed 12,134 aborts in 24 h.
 
-Two mitigations, either is enough:
+Measured trigger: the loop ran for the entire duration of a WiFi outage
+(9 Dec 13:28 to 11 Dec 18:21, 27,060 aborts) and stopped when NetworkManager
+reported the WiFi activated. With the wired interface `never-default`, a WiFi
+outage means no default route, so the join fails.
+
+Preferred fix:
 
 ```
-# drop --enable-onvif if PTZ is not needed, or
-ip route add 239.0.0.0/8 dev enp0s4     # pin multicast to the camera LAN
+ip route add 239.0.0.0/8 dev enp0s4     # multicast follows the camera LAN
 ```
+
+Falling back to removing `--enable-onvif` also stops it, at the cost of PTZ.
 
 ## LightNVR
 
