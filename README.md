@@ -27,6 +27,7 @@ NanoDet-m, and needs no Python packages at runtime.
 | `detectd.service` | systemd unit |
 | `apply-nvr-hardening.sh` | one-shot: retention cap, loopback-only ports, YOLO11n switch, hidepid |
 | `MANIFEST.md` | exact versions, hashes, and every measured number |
+| `docs/FINDINGS.md` | operational defects found in the field, with evidence and fixes |
 
 ## Quick start
 
