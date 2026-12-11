@@ -146,6 +146,17 @@ The worker must apply the threshold, which it does.
 Services to create: `lightnvr`, `detectd`, `v380decoder`, `portguard`.
 The t210-antix node already has all four; copy its `/etc/sv/*` as the template.
 
+## Turnkey installer
+
+`install-antix-nvr.sh` performs the whole restore on an antiX host: packages,
+LightNVR from the latest trixie .deb, config edits, the ncnn build, four runit
+services, the multicast route, the loopback guard and hidepid. It is idempotent.
+
+```sh
+sudo sh install-antix-nvr.sh --user axioo --iface enp0s4 \
+     --cam-id <id> --cam-pass <password> --cam-ip <camera ip>
+```
+
 ## Restore checklist on the new system
 
 1. Install LightNVR from the `.deb` (0.50.1 trixie amd64) and `ffmpeg`.
