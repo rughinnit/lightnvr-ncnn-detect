@@ -163,11 +163,10 @@ cat > /etc/sv/multicast-route/run <<EOF
 # loop when JoinMulticastGroup has no route, which happens whenever WiFi, the
 # default route, is down.
 exec 2>&1
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    /sbin/ip route replace 239.0.0.0/8 dev $NVR_IFACE 2>/dev/null && break
-    sleep 3
+while true; do
+    /sbin/ip route replace 239.0.0.0/8 dev $NVR_IFACE 2>/dev/null || true
+    sleep 30
 done
-exec sleep 86400
 EOF
 
 chmod 755 /etc/sv/lightnvr/run /etc/sv/lightnvr/log/run \
