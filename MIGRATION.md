@@ -144,6 +144,23 @@ The worker must apply the threshold, which it does.
 | fstab hidepid | same, but remount is `mount -o remount,hidepid=2 /proc` |
 
 Services to create: `lightnvr`, `detectd`, `v380decoder`, `portguard`.
+
+### Passwordless sudo, correctly
+
+A drop-in containing only `axioo ALL=(ALL) NOPASSWD: ALL` does not work on
+Debian when the user is in the `sudo` group: `/etc/sudoers` includes
+`sudoers.d` *before* `%sudo ALL=(ALL:ALL) ALL`, and sudo applies the last
+matching rule, which demands a password. `visudo -c` still reports the file as
+valid, so the failure is silent.
+
+```
+# /etc/sudoers.d/010-axioo-nopasswd   (mode 0440)
+axioo ALL=(ALL) NOPASSWD: ALL
+Defaults:axioo !authenticate
+```
+
+`!authenticate` is a Default rather than a command rule, so it is independent
+of rule order. Verified working on the axioo after that line was added.
 The t210-antix node already has all four; copy its `/etc/sv/*` as the template.
 
 ## Turnkey installer
