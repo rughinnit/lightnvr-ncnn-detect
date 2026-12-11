@@ -201,7 +201,7 @@ The worker must apply the threshold, which it does.
 | journalctl | `/var/log/<name>/current` via svlogd |
 | fstab hidepid | same, but remount is `mount -o remount,hidepid=2 /proc` |
 
-Services to create: `lightnvr`, `detectd`, `v380decoder`, `portguard`.
+Services to create: `eth0-camera`, `lightnvr`, `detectd`, `v380decoder`, `portguard`, `multicast-route`.
 
 ### Passwordless sudo, correctly
 
@@ -224,13 +224,27 @@ The t210-antix node already has all four; copy its `/etc/sv/*` as the template.
 ## Turnkey installer
 
 `install-antix-nvr.sh` performs the whole restore on an antiX host: packages,
-LightNVR from the latest trixie .deb, config edits, the ncnn build, four runit
-services, the multicast route, the loopback guard and hidepid. It is idempotent.
+LightNVR from the latest trixie .deb, config edits, the camera interface, the
+ncnn build, four runit services, the multicast route, the loopback guard and
+hidepid. It is idempotent.
 
 ```sh
-sudo sh install-antix-nvr.sh --user axioo --iface enp0s4 \
+sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
      --cam-id <id> --cam-pass <password> --cam-ip <camera ip>
 ```
+
+Re-running it must not undo work done in the UI. The stream row is therefore
+updated in place, not deleted and re-inserted: deleting it resets PTZ,
+detection zones, storage policy, ePTZ and tags, and the ONVIF trigger also
+unclaims the camera in the discovery inventory. This went wrong once -- an
+operator enabled PTZ in the UI, a later install run recreated the row, and PTZ
+came back as `0` with no warning.
+
+PTZ is enabled by default on the stream row (`ptz_enabled = 1`). V380Decoder
+advertises `http://www.onvif.org/ver10/ptz/wsdl` even for a fixed camera, where
+`GetNodes` reports no movement spaces, `MaximumNumberOfPresets: 0` and
+`HomeSupported: false`. The `ptz_max_*` and `ptz_has_home` columns therefore
+stay `0`; that is what the device reports, not a missing probe.
 
 ## Restore checklist on the new system
 

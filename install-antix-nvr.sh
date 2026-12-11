@@ -6,7 +6,7 @@
 #        [--cam-mac 02:11:22:33:44:55]
 #
 # Installs, in order: toolchain, ffmpeg, LightNVR (.deb), the detection stack
-# (ncnn SSE2 + YOLO11n), the camera interface, four runit services, the
+# (ncnn SSE2 + YOLO11n), the camera interface, the runit services, the
 # multicast route, the loopback port guard and hidepid. Idempotent: safe to
 # re-run.
 #
@@ -372,24 +372,46 @@ import os, sqlite3, uuid
 cid, cpw, cap = os.environ["CAM_ID"], os.environ["CAM_PASS"], int(os.environ["CAP_MB"])
 db = "/var/lib/lightnvr/data/database/lightnvr.db"
 url = f"rtsp://{cid}:{cpw}@127.0.0.1:8999/live"
+api = "http://localhost:9001/api/v1/detect"
 con = sqlite3.connect(db); cur = con.cursor()
-cur.execute("delete from streams where name='cctv'")
-cur.execute("""insert into streams
-  (name, url, enabled, streaming_enabled, width, height, fps, codec, priority,
-   record, segment_duration, detection_based_recording, detection_model,
-   detection_api_url, detection_threshold, detection_interval,
-   pre_detection_buffer, post_detection_buffer, is_onvif, record_audio,
-   retention_days, max_storage_mb, onvif_username, onvif_password, onvif_port,
-   detection_object_filter, detection_object_filter_list, tags, camera_uuid)
-  values ('cctv', ?, 1, 1, 1280, 720, 20, 'h264', 5,
-          1, 30, 1, 'api-detection',
-          'http://localhost:9001/api/v1/detect', 0.30, 1,
-          10, 30, 1, 1,
-          -1, ?, ?, ?, 8080,
-          'none', '', 'cctv', ?)""",
-          (url, cap, cid, cpw, str(uuid.uuid4())))
+
+# Never delete the row. Deleting resets everything the operator configured in
+# the UI -- PTZ, detection zones, storage policy, ePTZ, tags -- and the ONVIF
+# trigger also unclaims the camera in the discovery inventory. Update the
+# fields this installer owns and leave the rest alone.
+exists = cur.execute("select 1 from streams where name='cctv'").fetchone()
+if exists:
+    cur.execute("""update streams set
+             url=?, enabled=1, streaming_enabled=1,
+             detection_based_recording=1, detection_model='api-detection',
+             detection_api_url=?, detection_threshold=0.30, detection_interval=1,
+             pre_detection_buffer=10, post_detection_buffer=30,
+             is_onvif=1, onvif_username=?, onvif_password=?, onvif_port=8080,
+             ptz_enabled=1
+           where name='cctv'""", (url, api, cid, cpw))
+    print("   stream exists: updated in place (UI state preserved)")
+else:
+    cur.execute("""insert into streams
+      (name, url, enabled, streaming_enabled, width, height, fps, codec, priority,
+       record, segment_duration, detection_based_recording, detection_model,
+       detection_api_url, detection_threshold, detection_interval,
+       pre_detection_buffer, post_detection_buffer, is_onvif, record_audio,
+       retention_days, max_storage_mb, onvif_username, onvif_password, onvif_port,
+       detection_object_filter, detection_object_filter_list, tags, camera_uuid,
+       ptz_enabled)
+      values ('cctv', ?, 1, 1, 1280, 720, 20, 'h264', 5,
+              1, 30, 1, 'api-detection',
+              ?, 0.30, 1,
+              10, 30, 1, 1,
+              -1, ?, ?, ?, 8080,
+              'none', '', 'cctv', ?,
+              1)""",
+              (url, api, cap, cid, cpw, str(uuid.uuid4())))
+    print("   stream created")
+
 con.commit()
-for row in cur.execute("select name, detection_model, detection_threshold, detection_interval, max_storage_mb from streams"):
+for row in cur.execute("select name, detection_model, detection_threshold, detection_interval, "
+                       "max_storage_mb, ptz_enabled from streams"):
     print("   ", row)
 con.close()
 INNER
@@ -407,6 +429,8 @@ echo "   APIPA addresses: $(ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | gr
 echo "   default route: $(ip route show default 2>/dev/null | head -1)"
 echo "   detection cycles logged: $(grep -c 'Running detection' /var/log/lightnvr/current 2>/dev/null)"
 echo "   snapshot failures logged: $(grep -c 'Failed to fetch snapshot' /var/log/lightnvr/current 2>/dev/null)"
+echo "   stream row: $(sqlite3 /var/lib/lightnvr/data/database/lightnvr.db \
+    "select 'detection='||detection_based_recording||' threshold='||detection_threshold||' ptz='||ptz_enabled from streams where name='cctv';" 2>/dev/null)"
 
 log "11. software stack in place"
 echo "   LightNVR:   $(lightnvr --version 2>/dev/null | head -1)"
@@ -421,10 +445,20 @@ echo "   V380Decoder: $(ls -l "$NVR_HOME/v380decoder/V380Decoder" 2>/dev/null | 
 log "done"
 cat <<EOF
    Next, in the LightNVR UI (http://$LAN_IP:3000):
-     - change the admin password
-     - add the camera stream
+     - change the admin password if this is a fresh install
+EOF
+if [ -n "$CAM_ID" ]; then
+cat <<EOF
+     - the cctv stream is already defined: detection on, PTZ enabled, retention off
+     - threshold 0.15-0.30, interval 1, filter none, size cap as wanted
+EOF
+else
+cat <<EOF
+     - add the camera stream (this run had no camera arguments)
      - set detection_based_recording = 1 (0.50 will not run detection without it)
-     - threshold 0.15-0.30, interval 1, filter none, retention -1, size cap as wanted
+EOF
+fi
+cat <<EOF
 
    The node is self-contained on the camera interface: $NVR_IFACE at
    $LAN_ADDR_IP/$LAN_ADDR_PREFIX with MAC $CAM_MAC_VALUE, no default route, and
