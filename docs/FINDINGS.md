@@ -64,7 +64,9 @@ found in $PATH` and every detection cycle fails the snapshot, 156 of 157 cycles
 measured. LightNVR then reuses a frame from its own decoder, so detection keeps
 working; the cost is two log lines per cycle and broken thumbnails.
 
-Installing `ffmpeg` restores the primary path. The fallback is otherwise
+Verified after installing it: snapshot 200, 74875 bytes, a real 1280x720 JPEG, and
+the next three minutes logged 70 detection cycles with zero failures and zero
+fallbacks. The fallback was working before, it was simply the wrong path to be on. The fallback is otherwise
 attractive: it is the already-decoded frame, with no subprocess and no 30 s
 go2rtc cache staleness.
 
