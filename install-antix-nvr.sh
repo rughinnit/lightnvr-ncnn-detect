@@ -46,7 +46,8 @@ log "1. packages"
 apt-get update -qq
 apt-get install -y --no-install-recommends \
     build-essential cmake git ffmpeg curl ca-certificates \
-    nftables sqlite3 libsqlite3-dev 2>&1 | tail -2
+    nftables sqlite3 libsqlite3-dev \
+    python3 iproute2 procps tzdata 2>&1 | tail -2
 
 log "2. LightNVR (latest trixie amd64 .deb)"
 if command -v lightnvr >/dev/null 2>&1; then
