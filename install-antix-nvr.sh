@@ -216,11 +216,48 @@ sv up detectd 2>/dev/null || true
 [ -n "$CAM_ID" ] && sv up v380decoder 2>/dev/null || true
 sleep 10
 
+log "8b. creating the stream"
+if [ -n "$CAM_ID" ] && [ -n "$CAM_PASS" ] && [ -n "$CAM_IP" ]; then
+    sv down lightnvr 2>/dev/null || true
+    sleep 2
+    CAP_MB=$(df -m /var/lib/lightnvr | awk 'NR==2 {printf "%d", $2 * 0.7}')
+    CAM_ID="$CAM_ID" CAM_PASS="$CAM_PASS" CAP_MB="$CAP_MB" python3 - <<'INNER'
+import os, sqlite3, uuid
+cid, cpw, cap = os.environ["CAM_ID"], os.environ["CAM_PASS"], int(os.environ["CAP_MB"])
+db = "/var/lib/lightnvr/data/database/lightnvr.db"
+url = f"rtsp://{cid}:{cpw}@127.0.0.1:8999/live"
+con = sqlite3.connect(db); cur = con.cursor()
+cur.execute("delete from streams where name='cctv'")
+cur.execute("""insert into streams
+  (name, url, enabled, streaming_enabled, width, height, fps, codec, priority,
+   record, segment_duration, detection_based_recording, detection_model,
+   detection_api_url, detection_threshold, detection_interval,
+   pre_detection_buffer, post_detection_buffer, is_onvif, record_audio,
+   retention_days, max_storage_mb, onvif_username, onvif_password, onvif_port,
+   detection_object_filter, detection_object_filter_list, tags, camera_uuid)
+  values ('cctv', ?, 1, 1, 1280, 720, 20, 'h264', 5,
+          1, 30, 1, 'api-detection',
+          'http://localhost:9001/api/v1/detect', 0.30, 1,
+          10, 30, 1, 1,
+          -1, ?, ?, ?, 8080,
+          'none', '', 'cctv', ?)""",
+          (url, cap, cid, cpw, str(uuid.uuid4())))
+con.commit()
+for row in cur.execute("select name, detection_model, detection_threshold, detection_interval, max_storage_mb from streams"):
+    print("   ", row)
+con.close()
+INNER
+    sv up lightnvr
+    sleep 12
+fi
+
 log "9. verification"
 sv status lightnvr detectd portguard multicast-route 2>&1 | sed 's/^/   /'
 echo -n "   detector: "; curl -s --max-time 5 http://127.0.0.1:9001/health || echo "no response"; echo
 echo "   web UI:   $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3000/)"
 /sbin/ip route show 239.0.0.0/8 2>/dev/null | sed 's/^/   multicast: /'
+echo "   detection cycles logged: $(grep -c 'Running detection' /var/log/lightnvr/current 2>/dev/null)"
+echo "   snapshot failures logged: $(grep -c 'Failed to fetch snapshot' /var/log/lightnvr/current 2>/dev/null)"
 
 log "done"
 cat <<EOF
