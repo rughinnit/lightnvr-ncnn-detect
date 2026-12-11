@@ -19,6 +19,40 @@ Everything needed to rebuild this node on antiX (runit), matching t210-antix.
 | enp0s4 (wired) | 192.168.1.100/24, DHCP | camera LAN, **no internet**, `ipv4.never-default yes` |
 | wlx0025d3971097 (wifi) | 192.168.0.202/24 | internet + SSH |
 
+### Deployment target: wired only
+
+The camera interface is the deployment. WiFi is a repair convenience -- it
+exists to install packages and to reach the box while the camera LAN has no
+route out. The finished node is expected to run with `eth0` as its only link:
+no default route, no DNS, no NTP, UI reached from the camera LAN at
+`http://192.168.1.100:3000`.
+
+This was measured, not assumed. With `wlan0` down and no default route present:
+
+| Check | Result |
+| --- | --- |
+| Web UI on `192.168.1.100:3000` | 200 for every 10 s sample over 60 s |
+| Camera `192.168.1.102:8800` | open throughout |
+| Detection cycles | +17 over 60 s, no reconnects |
+| Recording | 4 new clips during the same minute |
+
+Two consequences worth planning for:
+
+- No NTP. The clock is the laptop RTC. Recordings are timestamped from it, so
+  drift shows up in filenames and in the UI. Check `date` after a week offline.
+- `apt` and the installer need internet. Do package work while WiFi is present
+  or before the box leaves the bench.
+
+### IPv4LL is not the cause of a silent login failure
+
+antiX's `dhcpcd.conf` leaves IPv4LL enabled, so an interface with no DHCP
+server gets a `169.254/16` address; Debian's default config disables it
+(`noipv4ll`). That difference is real and is now set on both sides, but it did
+**not** cause the camera failures: the same host failed from `.100` and from
+`.105`, and succeeded on the first attempt when only the MAC changed, with the
+address unchanged. Link-local addressing only ever affected which source
+address was used on the camera segment.
+
 On antiX there is no NetworkManager config to migrate; the same rule is needed:
 the wired interface must never become the default route, or internet traffic goes
 to the camera gateway and dies.

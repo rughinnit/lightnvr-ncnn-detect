@@ -1,23 +1,35 @@
 #!/bin/sh
 # install-antix-nvr.sh - rebuild this NVR node on antiX (runit) from scratch
 #
-#   sudo sh install-antix-nvr.sh --user axioo --iface enp0s4 \
-#        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102]
+#   sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
+#        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102] \
+#        [--cam-mac 02:11:22:33:44:55]
 #
 # Installs, in order: toolchain, ffmpeg, LightNVR (.deb), the detection stack
-# (ncnn SSE2 + YOLO11n), four runit services, the multicast route, the loopback
-# port guard and hidepid. Idempotent: safe to re-run.
+# (ncnn SSE2 + YOLO11n), the camera interface, four runit services, the
+# multicast route, the loopback port guard and hidepid. Idempotent: safe to
+# re-run.
 #
 # The camera arguments are optional; without them the decoder service is staged
 # with placeholders and not enabled.
+#
+# The camera interface is configured here rather than left to the base system:
+# a fixed address, the camera subnet route, and a locally administered MAC.
+# dhcpcd is told to ignore the interface, because it drops an interface that
+# loses carrier and an IPv4LL fallback (169.254/16) leaves the camera
+# unreachable. The MAC is not cosmetic either -- the V380 firmware blacklists a
+# client that logged in badly too often, so a rebuilt host on the same NIC
+# cannot log in until it presents a different address (docs/FINDINGS.md #9).
 set -eu
 
 NVR_USER=axioo
-NVR_IFACE=enp0s4
+NVR_IFACE=eth0
 CAM_ID=""
 CAM_PASS=""
 CAM_IP=""
 CAM_USER=""
+CAM_MAC=""
+LAN_ADDR=192.168.1.100/24
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n== %s\n' "$*"; }
@@ -26,10 +38,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --user)     NVR_USER=$2; shift 2 ;;
         --iface)    NVR_IFACE=$2; shift 2 ;;
+        --lan-addr) LAN_ADDR=$2; shift 2 ;;
         --cam-id)   CAM_ID=$2; shift 2 ;;
         --cam-pass) CAM_PASS=$2; shift 2 ;;
         --cam-ip)   CAM_IP=$2; shift 2 ;;
         --cam-user) CAM_USER=$2; shift 2 ;;
+        --cam-mac)  CAM_MAC=$2; shift 2 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -61,10 +75,107 @@ else
     apt-get install -y /tmp/lightnvr.deb 2>&1 | tail -2
 fi
 
-log "3. LightNVR configuration"
+log "3. camera interface"
+# One owner for the camera link: MAC, address and the camera subnet route.
+# dhcpcd must stay away from it. With noprefixroute the kernel adds no subnet
+# route for a manually assigned address, and without that route 192.168.1.102
+# is unreachable while ip addr still looks correct.
+LAN_ADDR_IP=${LAN_ADDR%%/*}
+LAN_ADDR_PREFIX=${LAN_ADDR#*/}
+[ "$LAN_ADDR_PREFIX" = "$LAN_ADDR" ] && LAN_ADDR_PREFIX=24
+CAM_SUBNET=$(printf '%s' "$LAN_ADDR_IP" | awk -F. '{printf "%s.%s.%s.0/24", $1, $2, $3}')
+
+if [ -n "$CAM_MAC" ]; then
+    CAM_MAC_VALUE=$CAM_MAC
+elif [ -f /etc/sv/eth0-camera/run ]; then
+    CAM_MAC_VALUE=$(sed -n 's/^MAC=//p' /etc/sv/eth0-camera/run | head -1)
+fi
+if [ -z "${CAM_MAC_VALUE:-}" ]; then
+    # Deterministic and locally administered: 02: plus five bytes of the
+    # machine id, so a reinstall on the same host keeps the same address.
+    SEED=$(cat /sys/class/dmi/id/product_uuid 2>/dev/null || hostname)
+    CAM_MAC_VALUE="02:$(printf '%s' "$SEED" | sha256sum | cut -c1-10 | sed 's/\(..\)/\1:/g; s/:$//')"
+fi
+echo "   $NVR_IFACE: $LAN_ADDR_IP/$LAN_ADDR_PREFIX, MAC $CAM_MAC_VALUE"
+
+mkdir -p /etc/sv/eth0-camera
+cat > /etc/sv/eth0-camera/run <<EOF
+#!/bin/sh
+# The camera's wired segment: one owner for MAC, address and routes.
+#
+# MAC: the V380 firmware blacklists a client that logged in badly too often
+# (the previous install produced 12,134 failed logins). It then accepts TCP and
+# closes the socket without a byte, which V380Decoder reports as
+# "[AUTH] failed receive response" -- indistinguishable from a wrong password.
+# A locally administered address logs in on the first attempt.
+#
+# Address: this segment's DHCP is unreliable and an IPv4LL fallback leaves the
+# camera unreachable, so the address is fixed. No default route is added, so
+# the internet path stays wherever it is configured (wlan0 on a repair setup,
+# nowhere in an offline camera-only deployment).
+#
+# dhcpcd ignores this interface (denyinterfaces in /etc/dhcpcd.conf), which is
+# why this service also owns the camera subnet route.
+exec 2>&1
+
+MAC=$CAM_MAC_VALUE
+ADDR=$LAN_ADDR_IP
+PREFIX=$LAN_ADDR_PREFIX
+CAM_SUBNET=$CAM_SUBNET
+
+while [ ! -e /sys/class/net/$NVR_IFACE ]; do sleep 2; done
+echo "eth0-camera: owning $NVR_IFACE (mac \$MAC, address \$ADDR/\$PREFIX)"
+
+while :; do
+    if [ "\$(cat /sys/class/net/$NVR_IFACE/address 2>/dev/null)" != "\$MAC" ]; then
+        echo "eth0-camera: setting MAC to \$MAC"
+        ip link set $NVR_IFACE down 2>/dev/null
+        ip link set $NVR_IFACE address "\$MAC"
+        sleep 1
+    fi
+    ip link set $NVR_IFACE up 2>/dev/null
+    if ! ip -4 addr show $NVR_IFACE 2>/dev/null | grep -q "inet \$ADDR/\$PREFIX"; then
+        echo "eth0-camera: assigning \$ADDR/\$PREFIX"
+        ip addr flush dev $NVR_IFACE scope global 2>/dev/null
+        ip addr add "\$ADDR/\$PREFIX" dev $NVR_IFACE 2>/dev/null
+    fi
+    ip route replace "\$CAM_SUBNET" dev $NVR_IFACE src "\$ADDR" 2>/dev/null
+    ip route replace 239.0.0.0/8 dev $NVR_IFACE 2>/dev/null
+    sleep 20
+done
+EOF
+chmod 755 /etc/sv/eth0-camera/run
+
+if [ -f /etc/dhcpcd.conf ]; then
+    cp -p /etc/dhcpcd.conf "/root/dhcpcd.conf.bak.$(date +%Y%m%d%H%M%S)"
+    python3 - <<PY
+import io, re
+p = "/etc/dhcpcd.conf"
+s = io.open(p, encoding="utf-8").read()
+s = re.sub(r"(?ms)^interface $NVR_IFACE\n(?:[ \t]+.*\n)*", "", s)
+if "denyinterfaces $NVR_IFACE" not in s:
+    s = s.rstrip("\n") + "\n\ndenyinterfaces $NVR_IFACE\n"
+if not re.search(r"(?m)^noipv4ll\s*$", s):
+    s = s.rstrip("\n") + "\nnoipv4ll\n"
+io.open(p, "w", encoding="utf-8").write(s)
+PY
+    echo "   dhcpcd: denyinterfaces $NVR_IFACE, noipv4ll"
+fi
+
+[ -L /etc/service/eth0-camera ] || ln -s /etc/sv/eth0-camera /etc/service/eth0-camera
+sv up eth0-camera 2>/dev/null || true
+sleep 5
+ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | sed 's/^/   /'
+ip route show "$CAM_SUBNET" 2>/dev/null | sed 's/^/   /'
+echo "   MAC now: $(cat /sys/class/net/$NVR_IFACE/address 2>/dev/null)"
+
+log "4. LightNVR configuration"
 INI=/etc/lightnvr/lightnvr.ini
 [ -f "$INI" ] || die "$INI missing"
-LAN_IP=$(ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | awk '{print $3}' | cut -d/ -f1)
+LAN_IP=$LAN_ADDR_IP
+if [ -z "$LAN_IP" ]; then
+    LAN_IP=$(ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | awk '{print $3}' | cut -d/ -f1)
+fi
 if [ -z "$LAN_IP" ]; then
     echo "   no IPv4 on $NVR_IFACE yet; go2rtc external_ip set to loopback for now"
     echo "   re-run this installer once the camera cable is in to correct it"
@@ -96,7 +207,7 @@ io.open(ini, 'w', encoding='utf-8').write(s)
 print("   web port 3000, external_ip", ip, "stun off")
 PY
 
-log "4. detection stack"
+log "5. detection stack"
 OBJ="$NVR_HOME/objdet"
 if [ ! -d "$OBJ/.git" ]; then
     git clone --depth 1 https://github.com/rughinnit/lightnvr-ncnn-detect.git "$OBJ"
@@ -114,7 +225,7 @@ if [ ! -x "$OBJ/nanodet_worker" ]; then
 fi
 su -s /bin/sh -c "cd '$OBJ' && ./fetch-models.sh" "$NVR_USER" 2>&1 | tail -2
 
-log "5. runit services"
+log "6. runit services"
 mkdir -p /var/log/lightnvr /var/log/detectd /var/log/portguard /var/log/v380decoder
 mkdir -p /etc/sv/lightnvr/log /etc/sv/detectd/log /etc/sv/portguard/log /etc/sv/multicast-route
 
@@ -176,13 +287,13 @@ EOF
 chmod 755 /etc/sv/lightnvr/run /etc/sv/lightnvr/log/run \
           /etc/sv/detectd/run /etc/sv/detectd/log/run \
           /etc/sv/portguard/run /etc/sv/portguard/log/run \
-          /etc/sv/multicast-route/run
+          /etc/sv/multicast-route/run /etc/sv/eth0-camera/run
 
-for s in lightnvr detectd portguard multicast-route; do
+for s in eth0-camera lightnvr detectd portguard multicast-route; do
     [ -L "/etc/service/$s" ] || ln -s "/etc/sv/$s" "/etc/service/$s"
 done
 
-log "6. camera decoder"
+log "7. camera decoder"
 if [ ! -x "$NVR_HOME/v380decoder/V380Decoder" ]; then
     VURL=$(curl -s --max-time 20 https://api.github.com/repos/PyanSofyan/V380Decoder/releases/latest \
            | tr ',' '\n' | grep -o 'https://[^"]*linux-x64.tar.gz' | head -1)
@@ -206,6 +317,10 @@ if [ -n "$CAM_ID" ] && [ -n "$CAM_PASS" ] && [ -n "$CAM_IP" ]; then
     cat > /etc/sv/v380decoder/run <<EOF
 #!/bin/sh
 exec 2>&1
+# The camera only answers the MAC pinned in /etc/sv/eth0-camera. Starting
+# against the original NIC address looks like a wrong password and loops
+# forever, so wait for the address to be in place first.
+while [ "\$(cat /sys/class/net/$NVR_IFACE/address 2>/dev/null)" != "$CAM_MAC_VALUE" ]; do sleep 1; done
 cd $NVR_HOME/v380decoder
 exec chpst -u $NVR_USER ./V380Decoder \\
     --id $CAM_ID \\
@@ -226,13 +341,20 @@ else
     echo "   no camera arguments: decoder not configured"
 fi
 
-log "7. hidepid on /proc"
+log "8. hidepid on /proc"
 if ! grep -qE '^[[:space:]]*proc[[:space:]]+/proc[[:space:]]' /etc/fstab; then
     printf 'proc /proc proc defaults,hidepid=2 0 0\n' >> /etc/fstab
 fi
 mount -o remount,hidepid=2,nosuid,nodev,noexec /proc 2>/dev/null || true
 
-log "8. starting"
+log "9. starting"
+sv up eth0-camera 2>/dev/null || true
+i=0
+while [ $i -lt 20 ]; do
+    ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | grep -q "inet $LAN_ADDR_IP/" && break
+    sleep 1
+    i=$((i + 1))
+done
 sv up multicast-route 2>/dev/null || true
 sv up portguard 2>/dev/null || true
 sv up lightnvr 2>/dev/null || true
@@ -240,7 +362,7 @@ sv up detectd 2>/dev/null || true
 [ -n "$CAM_ID" ] && sv up v380decoder 2>/dev/null || true
 sleep 10
 
-log "8b. creating the stream"
+log "9b. creating the stream"
 if [ -n "$CAM_ID" ] && [ -n "$CAM_PASS" ] && [ -n "$CAM_IP" ]; then
     sv down lightnvr 2>/dev/null || true
     sleep 2
@@ -275,15 +397,18 @@ INNER
     sleep 12
 fi
 
-log "9. verification"
-sv status lightnvr detectd portguard multicast-route 2>&1 | sed 's/^/   /'
+log "10. verification"
+sv status eth0-camera lightnvr detectd portguard multicast-route 2>&1 | sed 's/^/   /'
 echo -n "   detector: "; curl -s --max-time 5 http://127.0.0.1:9001/health || echo "no response"; echo
 echo "   web UI:   $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3000/)"
 /sbin/ip route show 239.0.0.0/8 2>/dev/null | sed 's/^/   multicast: /'
+echo "   camera link: $(ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | awk '{print $2, $3}') MAC $(cat /sys/class/net/$NVR_IFACE/address 2>/dev/null)"
+echo "   APIPA addresses: $(ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | grep -c '169\.254' || true)"
+echo "   default route: $(ip route show default 2>/dev/null | head -1)"
 echo "   detection cycles logged: $(grep -c 'Running detection' /var/log/lightnvr/current 2>/dev/null)"
 echo "   snapshot failures logged: $(grep -c 'Failed to fetch snapshot' /var/log/lightnvr/current 2>/dev/null)"
 
-log "10. software stack in place"
+log "11. software stack in place"
 echo "   LightNVR:   $(lightnvr --version 2>/dev/null | head -1)"
 echo "   ffmpeg:     $(ffmpeg -version 2>/dev/null | head -1 | cut -d' ' -f1-3)"
 echo "   ncnn:       $(git -C "$OBJ/ncnn" rev-parse --short HEAD 2>/dev/null) $(git -C "$OBJ/ncnn" describe --tags --always 2>/dev/null)"
@@ -300,5 +425,11 @@ cat <<EOF
      - add the camera stream
      - set detection_based_recording = 1 (0.50 will not run detection without it)
      - threshold 0.15-0.30, interval 1, filter none, retention -1, size cap as wanted
+
+   The node is self-contained on the camera interface: $NVR_IFACE at
+   $LAN_ADDR_IP/$LAN_ADDR_PREFIX with MAC $CAM_MAC_VALUE, no default route, and
+   no DNS. That is the intended deployment -- internet is only needed for the
+   install itself. The UI is reachable from the camera LAN at
+   http://$LAN_ADDR_IP:3000.
 EOF
 

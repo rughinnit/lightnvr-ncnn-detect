@@ -197,3 +197,11 @@ Two related traps on the same interface:
   camera stays unreachable even though `ip addr` looks correct. The owner service
   must create the route itself.
 
+IPv4LL (a `169.254/16` address, "APIPA") is a separate issue and distinct from
+the blacklist: antiX's `dhcpcd` adds it when a link has no DHCP server, and it
+appeared alongside the real address throughout the failed attempts without being
+the reason for them. Changing the source address to `.105` did not help; changing
+the link address did. `noipv4ll` is now set to match Debian's default, and the
+camera interface is owned by a service rather than by `dhcpcd`, so it cannot
+appear there.
+
