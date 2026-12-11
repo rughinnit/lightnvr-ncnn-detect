@@ -75,13 +75,13 @@ import io, re, sys
 ini, ip = sys.argv[1], sys.argv[2]
 s = io.open(ini, encoding='utf-8').read()
 
-def put(section, key, value):
+def put(s, section, key, value):
     out, cur = [], None
     for line in s.splitlines():
         m = re.match(r'^\[(.+?)\]', line.strip())
         if m:
             cur = m.group(1)
-        if cur == section and re.match(rf'^{re.escape(key)}\s*=', line):
+        if cur == section and re.match(rf'^\s*;?\s*{re.escape(key)}\s*=', line):
             out.append(f'{key} = {value}')
             continue
         out.append(line)
