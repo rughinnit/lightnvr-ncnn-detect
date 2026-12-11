@@ -1,0 +1,172 @@
+# axioo-m7x0s ??? antiX migration
+
+Everything needed to rebuild this node on antiX (runit), matching t210-antix.
+
+## Hardware
+
+| | |
+| --- | --- |
+| Host | axioo-m7x0s |
+| CPU | Intel Core 2 Duo T6400, 2.0 GHz, 2 threads, SSE4.1, no AVX |
+| RAM | 1845 MB |
+| OS now | Debian GNU/Linux 13 (trixie), systemd |
+| OS target | antiX on Debian 13, runit |
+
+## Network
+
+| Interface | Address | Role |
+| --- | --- | --- |
+| enp0s4 (wired) | 192.168.1.100/24, DHCP | camera LAN, **no internet**, `ipv4.never-default yes` |
+| wlx0025d3971097 (wifi) | 192.168.0.202/24 | internet + SSH |
+
+On antiX there is no NetworkManager config to migrate; the same rule is needed:
+the wired interface must never become the default route, or internet traffic goes
+to the camera gateway and dies.
+
+## Camera
+
+| | |
+| --- | --- |
+| Model | V380 |
+| IP | 192.168.1.102 (port 8800) |
+| Device id / username | 74544845 |
+| Password | see `v380.env` in this bundle (V380_PASSWORD) |
+| RTSP output | `rtsp://127.0.0.1:8999/live`, Basic auth, realm "V380 Authentication" |
+
+Decoder command (from the unit):
+
+```
+/home/axioo/v380decoder/V380Decoder \
+  --id 74544845 --username 74544845 --password "$V380_PASSWORD" \
+  --ip 192.168.1.102 --debug --enable-onvif --enable-api \
+  --secure --output rtsp --rtsp-port 8999
+```
+
+Password stored in `/etc/v380decoder/v380.env` (mode 600 root), referenced with
+`EnvironmentFile=` and `${V380_PASSWORD}`. **The file must be one LF line** ??? a
+stray CR broke a script once.
+
+### Known bug: ONVIF multicast abort
+
+`--enable-onvif` joins 239.255.255.250 at startup. .NET picks the interface from
+the default route, which here is WiFi. When that join fails the exception is
+unhandled and the process aborts; systemd restarts it after 5 s, so it loops
+every ~7 s and the camera appears disconnected. Observed 12,134 aborts in 24 h.
+
+Two mitigations, either is enough:
+
+```
+# drop --enable-onvif if PTZ is not needed, or
+ip route add 239.0.0.0/8 dev enp0s4     # pin multicast to the camera LAN
+```
+
+## LightNVR
+
+| | |
+| --- | --- |
+| Version now | 0.41.11, built from source, systemd unit |
+| Source | https://github.com/opensensor/lightNVR |
+| Web UI | port **3000** (8080 is the camera's ONVIF/API) |
+| Config | `/etc/lightnvr/lightnvr.ini` |
+| go2rtc | 127.0.0.1:1984 (base path /go2rtc), RTSP 127.0.0.1:8554, WebRTC :8555 |
+| DB | `/var/lib/lightnvr/data/database/lightnvr.db`, dir 700, file 600 |
+
+Stream settings that matter:
+
+```
+name                 porch
+url                  rtsp://74544845:<password>@127.0.0.1:8999/live
+is_onvif             1, port 8080, credentials = camera credentials
+detection_model      api-detection
+detection_api_url    http://localhost:9001/api/v1/detect
+detection_threshold  0.15   (worker no longer applies its own floor)
+detection_interval   1
+detection_object_filter  none
+retention_days       -1     (age rule off)
+max_storage_mb       120832 (118 GB cap, oldest deleted first)
+segment_duration     30
+```
+
+go2rtc/WebRTC settings:
+
+```
+[go2rtc]
+webrtc_enabled = true
+webrtc_listen_port = 8555
+external_ip = 192.168.1.100     # must be filled, or WebRTC has no candidate
+stun_enabled = false            # no internet on the camera LAN
+turn_enabled = false
+```
+
+### Version difference to remember
+
+**0.50 requires `detection_based_recording = 1` for detection to run at all**
+(`stream_state.c` sets `features.detection_enabled` from it). On 0.41 detection
+ran independently. The antiX install of 0.50.1 needs that flag set.
+
+Also on 0.50: LightNVR does **not** filter detections by confidence itself ??? it
+passes `confidence_threshold` in the URL and stores what the detector returns.
+The worker must apply the threshold, which it does.
+
+## Detection service
+
+| | |
+| --- | --- |
+| Path | `/home/axioo/objdet` |
+| Worker | `nanodet_worker` (ncnn, SSE2-only build), YOLO11n 640 default |
+| API | `detectd.py` on 127.0.0.1:9001, light-object-detect contract |
+| Model env | `DETECTD_MODEL=yolo11`, `DETECTD_THREADS=2` |
+| Measured | 0.65-0.99 s per frame here; 0.58 s on the T210 |
+
+## Host hardening applied
+
+- `/etc/systemd/system/v380decoder.service` mode 600, no password inside
+- `/etc/v380decoder/v380.env` mode 600 root
+- LightNVR DB `600` inside a `700` directory
+- nftables: `table inet lightnvr_portguard` drops tcp 8999/8080 unless `iifname lo`
+- `/proc` mounted `hidepid=2` via fstab
+- SSH: key auth only
+
+## On antiX: what changes
+
+| systemd | runit equivalent |
+| --- | --- |
+| `.service` unit | `/etc/sv/<name>/run` + symlink in `/etc/service` |
+| `systemctl enable` | the symlink |
+| `systemctl start/stop` | `sv up/down <name>` |
+| journalctl | `/var/log/<name>/current` via svlogd |
+| fstab hidepid | same, but remount is `mount -o remount,hidepid=2 /proc` |
+
+Services to create: `lightnvr`, `detectd`, `v380decoder`, `portguard`.
+The t210-antix node already has all four; copy its `/etc/sv/*` as the template.
+
+## Restore checklist on the new system
+
+1. Install LightNVR from the `.deb` (0.50.1 trixie amd64) and `ffmpeg`.
+   Without ffmpeg go2rtc cannot snapshot and LightNVR logs HTTP 500 every cycle;
+   detection still works via its internal fallback, but thumbnails break.
+2. Put the camera password in `/etc/v380decoder/v380.env` (600, single LF line).
+3. Create the four runit services; camera decoder with `--secure --enable-api`,
+   and add `ip route add 239.0.0.0/8 dev <wired>` or omit `--enable-onvif`.
+4. Set LightNVR web port 3000, `external_ip`, `stun_enabled = false`.
+5. Clone `~/objdet`, run `./build.sh` (SSE2, pinned ncnn commit) and
+   `./fetch-models.sh`; the bundle already contains the built binaries and models.
+6. Add the stream, set `detection_based_recording = 1`, threshold 0.15-0.30,
+   interval 1, filter none, retention -1, size cap as desired.
+7. Apply the nft guard and the hidepid fstab line.
+8. Set the clock: these machines have no NTP on the camera LAN and dead RTCs.
+
+## What is not in the bundle
+
+- Recordings (29 GB under `/var/lib/lightnvr/data/recordings`)
+- The ncnn build tree (282 MB; reproducible with `build.sh`)
+- Any root-only file, if the bundle was made without sudo
+
+## Credentials summary
+
+| What | Where |
+| --- | --- |
+| Camera id / username | 74544845 / 74544845 |
+| Camera password | `v380.env` (V380_PASSWORD) |
+| LightNVR admin | database only; default is admin/admin with forced change |
+
