@@ -98,17 +98,12 @@ if [ ! -d "$OBJ/.git" ]; then
     chown -R "$NVR_USER:$NVR_USER" "$OBJ"
 fi
 if [ ! -x "$OBJ/nanodet_worker" ]; then
-    # newest ncnn release tag first; if the worker fails to build against it,
-    # fall back to the commit this repo is known good with.
-    TAG=$(curl -s --max-time 15 https://api.github.com/repos/Tencent/ncnn/releases/latest \
-          | tr ',' '\n' | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4 | head -1)
-    echo "   building ncnn (tag: ${TAG:-pinned commit}) ??? this is the slow part"
-    if [ -n "$TAG" ]; then
-        if ! su -s /bin/sh -c "cd '$OBJ' && NCNN_COMMIT='$TAG' JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3; then
-            echo "   build failed against $TAG, falling back to the pinned commit"
-            su -s /bin/sh -c "cd '$OBJ' && JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3
-        fi
-    else
+    # master head first; ncnn release tags lag the pin in this repo, so a tag
+    # would be a downgrade. Fall back to the pinned commit if the worker does
+    # not compile against current master.
+    echo "   building ncnn (master) ??? this is the slow part"
+    if ! su -s /bin/sh -c "cd '$OBJ' && NCNN_COMMIT=master JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3; then
+        echo "   master build failed, falling back to the pinned commit"
         su -s /bin/sh -c "cd '$OBJ' && JOBS=2 ./build.sh" "$NVR_USER" 2>&1 | tail -3
     fi
 fi
