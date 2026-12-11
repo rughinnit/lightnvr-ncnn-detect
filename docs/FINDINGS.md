@@ -153,3 +153,8 @@ The mislabels are the practical problem: the same parked car scores `car:0.43-
 confidence cannot be removed by any threshold, which is why light on the scene
 is the fix that works and threshold tuning is not.
 
+An IR-trained model would address the domain directly, but it is out of scope
+here: it needs labelled night frames from this camera, training on hardware this
+machine does not have, and a validation set. Night-frame capture is therefore
+disabled by default (`DETECTD_CAPTURE_DIR` unset) and no IR model is planned.
+

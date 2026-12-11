@@ -55,7 +55,7 @@ MODEL_PARAM = os.environ.get("DETECTD_PARAM", os.path.join(BASE_DIR, _default_pa
 MODEL_BIN = os.environ.get("DETECTD_BIN", os.path.join(BASE_DIR, _default_bin))
 
 MAX_BODY = 24 * 1024 * 1024
-CAPTURE_DIR = os.environ.get("DETECTD_CAPTURE_DIR", os.path.join(BASE_DIR, "night-frames"))
+CAPTURE_DIR = os.environ.get("DETECTD_CAPTURE_DIR", "")  # empty disables night capture
 CAPTURE_MAX = 100
 CAPTURE_EVERY = 15.0
 
@@ -221,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         used_thr = float(reply.get("threshold", threshold))
 
         global _capture_count, _capture_last
-        if night and _capture_count < CAPTURE_MAX and (time.time() - _capture_last) > CAPTURE_EVERY:
+        if CAPTURE_DIR and night and _capture_count < CAPTURE_MAX and (time.time() - _capture_last) > CAPTURE_EVERY:
             try:
                 os.makedirs(CAPTURE_DIR, exist_ok=True)
                 name = time.strftime("night_%Y%m%d_%H%M%S.jpg")
