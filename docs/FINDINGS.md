@@ -158,3 +158,42 @@ here: it needs labelled night frames from this camera, training on hardware this
 machine does not have, and a validation set. Night-frame capture is therefore
 disabled by default (`DETECTD_CAPTURE_DIR` unset) and no IR model is planned.
 
+## 9. A V380 blacklists the client MAC after repeated failed logins
+
+A camera that accepts TCP on 8800 and then closes the socket without sending a
+single byte is rejecting the client, not the password. The decoder reports it as
+`[AUTH] failed receive response` and retries forever, and the symptoms imitate a
+wrong device id or a wrong password exactly: no error, no rejection frame, no
+media.
+
+The cause here was the client, not the credentials. The previous install
+crash-looped the decoder against this camera 12,134 times, and the firmware
+blacklisted the source interface address. Measured on the same host, same id
+`74544845`, same password, same camera address:
+
+| `eth0` MAC | Result |
+| --- | --- |
+| original `00:90:f5:86:57:30` | connect, zero bytes, socket closed, 341 auth failures |
+| `02:11:22:33:44:55` | `[AUTH] success ticket=14052`, `[STREAM] login OK` on the first attempt |
+
+Changing the source IP did not help (`.100` and `.105` both failed), a power
+cycle did not help, and the id, username and password were verified identical to
+the copy from the working install by hash. The blacklist is keyed on the link
+address.
+
+Recovery is to present a locally administered MAC. `install-antix-nvr.sh` does
+not set one, because a fresh host has no history with the camera; a rebuilt host
+inherits the old NIC and therefore the old blacklist. On antiX the MAC and the
+camera subnet belong to a single runit service (`/etc/sv/eth0-camera`) so that
+the decoder cannot start against the blacklisted address.
+
+Two related traps on the same interface:
+
+- `dhcpcd` that loses carrier removes the interface (`removing interface`) and
+  does not re-attach it when the cable returns, leaving an IPv4LL address. A
+  static block did not take effect either; the reliable answer is `dhcpcd
+  denyinterfaces eth0` and one runit owner for the interface.
+- An address added by hand is `noprefixroute`, so no subnet route appears and the
+  camera stays unreachable even though `ip addr` looks correct. The owner service
+  must create the route itself.
+

@@ -23,6 +23,30 @@ On antiX there is no NetworkManager config to migrate; the same rule is needed:
 the wired interface must never become the default route, or internet traffic goes
 to the camera gateway and dies.
 
+The wired interface has a second requirement: the camera's firmware blacklists
+the client MAC after repeated failed logins, and the previous install produced
+12,134 of them. A rebuilt host on the same NIC therefore cannot log in at all,
+which looks exactly like a wrong password. See finding 9 in
+`docs/FINDINGS.md`. Pin a locally administered MAC and let one service own the
+interface:
+
+```
+# /etc/dhcpcd.conf
+denyinterfaces eth0
+```
+
+```
+# /etc/sv/eth0-camera/run  (runit, owns MAC + address + camera subnet route)
+MAC=02:11:22:33:44:55
+ADDR=192.168.1.100
+ip link set eth0 address "$MAC"
+ip addr add "$ADDR/24" dev eth0
+ip route replace 192.168.1.0/24 dev eth0 src "$ADDR"
+ip route replace 239.0.0.0/8 dev eth0
+```
+
+Keep `nogateway` in mind: no default route may be installed on this interface.
+
 ## Camera
 
 | | |
