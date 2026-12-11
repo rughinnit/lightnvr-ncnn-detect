@@ -347,6 +347,40 @@ if ! grep -qE '^[[:space:]]*proc[[:space:]]+/proc[[:space:]]' /etc/fstab; then
 fi
 mount -o remount,hidepid=2,nosuid,nodev,noexec /proc 2>/dev/null || true
 
+log "8b. boot menu"
+# This node is an appliance: one OS on the disk, no reason to sit at a menu.
+# The config is edited rather than replaced so the antiX init-diversity
+# conditionals above stay intact; the appended block wins because it is last.
+if [ -f /etc/default/grub ] && command -v grub-mkconfig >/dev/null 2>&1; then
+    cp -p /etc/default/grub "/root/grub.default.bak.$(date +%Y%m%d%H%M%S)"
+    python3 - <<'PY'
+import io, re
+p = "/etc/default/grub"
+s = io.open(p, encoding="utf-8").read()
+
+def setkey(text, key, value):
+    pat = re.compile(r"(?m)^\s*%s\s*=.*$" % re.escape(key))
+    return pat.sub("%s=%s" % (key, value), text, count=1) if pat.search(text) else text
+
+s = setkey(s, "GRUB_TIMEOUT", "0")
+s = setkey(s, "GRUB_RECORDFAIL_TIMEOUT", "0")
+s = setkey(s, "GRUB_DISABLE_OS_PROBER", "true")
+if "Boot straight into antiX" not in s:
+    s = s.rstrip("\n") + """
+# Boot straight into antiX. No menu, no countdown: only one OS is installed.
+# Hold Shift (BIOS) during boot to get the menu back if it is ever needed.
+GRUB_TIMEOUT=0
+GRUB_TIMEOUT_STYLE=hidden
+GRUB_RECORDFAIL_TIMEOUT=0
+GRUB_DISABLE_OS_PROBER=true
+"""
+io.open(p, "w", encoding="utf-8").write(s)
+PY
+    grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1 || true
+    echo "   timeout=0, timeout_style=hidden, recordfail=0, os-prober off"
+    grep -E "^[[:space:]]*set timeout" /boot/grub/grub.cfg 2>/dev/null | sed 's/^/   /'
+fi
+
 log "9. starting"
 sv up eth0-camera 2>/dev/null || true
 i=0

@@ -58,6 +58,27 @@ The ordering that makes this work is in the service files rather than in
 the MAC, and `v380decoder` waits for that MAC before starting. Neither depends
 on being started in a particular order.
 
+### Boot straight into the node
+
+The box is an appliance, so GRUB does not wait at a menu:
+
+```
+# /etc/default/grub
+GRUB_TIMEOUT=0
+GRUB_TIMEOUT_STYLE=hidden
+GRUB_RECORDFAIL_TIMEOUT=0
+GRUB_DISABLE_OS_PROBER=true
+```
+
+`GRUB_RECORDFAIL_TIMEOUT` matters: after an unclean shutdown Debian otherwise
+shows the menu for 30 s, which is exactly when an unattended power cycle must
+not stop. `GRUB_DISABLE_OS_PROBER` also matters, because `30_os-prober`
+rewrites a zero timeout to 10 whenever it finds a second OS. Only one OS is
+installed here, and the menu can still be forced with **Shift** during boot.
+
+To apply by hand: `grub-mkconfig -o /boot/grub/grub.cfg`. The installer's step
+8b does this and prints the resulting `set timeout` lines.
+
 ### IPv4LL is not the cause of a silent login failure
 
 antiX's `dhcpcd.conf` leaves IPv4LL enabled, so an interface with no DHCP
