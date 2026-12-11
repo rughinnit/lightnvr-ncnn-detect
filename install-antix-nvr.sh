@@ -65,7 +65,11 @@ log "3. LightNVR configuration"
 INI=/etc/lightnvr/lightnvr.ini
 [ -f "$INI" ] || die "$INI missing"
 LAN_IP=$(ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | awk '{print $3}' | cut -d/ -f1)
-[ -n "$LAN_IP" ] || die "no IPv4 on $NVR_IFACE"
+if [ -z "$LAN_IP" ]; then
+    echo "   no IPv4 on $NVR_IFACE yet; go2rtc external_ip set to loopback for now"
+    echo "   re-run this installer once the camera cable is in to correct it"
+    LAN_IP=127.0.0.1
+fi
 python3 - "$INI" "$LAN_IP" <<'PY'
 import io, re, sys
 ini, ip = sys.argv[1], sys.argv[2]
