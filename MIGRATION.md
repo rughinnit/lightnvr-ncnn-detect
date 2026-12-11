@@ -43,6 +43,21 @@ Two consequences worth planning for:
 - `apt` and the installer need internet. Do package work while WiFi is present
   or before the box leaves the bench.
 
+Cold boot was verified, not assumed. After `reboot`, with no intervention:
+
+| Check | Result |
+| --- | --- |
+| runit services | all seven up 74 s after boot |
+| `eth0` | `192.168.1.100/24`, MAC `02:11:22:33:44:55`, no APIPA |
+| Decoder | `login OK` 19 s after boot, zero auth failures |
+| Stream row | `ptz=1 detection=1 thr=0.3 interval=1` survived |
+| Pipeline | detection cycling, clips written, UI 200 on `.1.100:3000` |
+
+The ordering that makes this work is in the service files rather than in
+`runit`: `eth0-camera` waits for `/sys/class/net/eth0` to exist before setting
+the MAC, and `v380decoder` waits for that MAC before starting. Neither depends
+on being started in a particular order.
+
 ### IPv4LL is not the cause of a silent login failure
 
 antiX's `dhcpcd.conf` leaves IPv4LL enabled, so an interface with no DHCP
