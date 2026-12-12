@@ -337,7 +337,7 @@ int main(int argc, char** argv)
     ncnn::Net net;
     net.opt.use_vulkan_compute = false;
     net.opt.num_threads = num_threads;
-    net.opt.use_packing_layout = true;
+    net.opt.use_packing_layout = false;  // measured 7% slower on this SSE2 CPU
 
     if (net.load_param(param_path) != 0)
     {
