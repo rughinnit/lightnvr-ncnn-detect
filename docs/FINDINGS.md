@@ -205,3 +205,117 @@ the link address did. `noipv4ll` is now set to match Debian's default, and the
 camera interface is owned by a service rather than by `dhcpcd`, so it cannot
 appear there.
 
+
+## 10. FAAC returns EOF while draining, and the segment is abandoned
+
+Symptom: roughly half of all recording segments are unplayable. They have video
+packets but no `moov` atom, `ffprobe` reports `moov atom not found`, and the
+database still marks them `is_complete=1` with an empty `playback_issue`, so
+the UI lists them and playback fails.
+
+Cause, from the log:
+
+```
+[MP4Writer] Attempting to transcode PCM A-law (G.711 A-law) audio to AAC
+[MP4Writer] Failed to transcode audio for cctv: -541478725   (AVERROR_EOF)
+[MP4Writer] Failed to record segment (error: -541478725), implementing retry strategy...
+```
+
+The FAAC encoder returns EOF while being drained at the end of a segment, and
+that is treated as fatal. The retry starts a new file; the aborted one stays on
+disk without its index.
+
+Measured over about three hours: 62 segment failures and 62 audio-transcode
+failures, exactly one for one, against 57 successes. Every failure was the
+audio path; video packets wrote fine, the camera reconnected once all day, and
+the disk had 130 GB free.
+
+Fix: never run FAAC. Feed the recorder AAC and let it copy, via the per-stream
+go2rtc source override:
+
+```
+ffmpeg:rtsp://<id>:<password>@127.0.0.1:8999/live#video=copy#audio=aac
+```
+
+`#video=copy` matters: the default `h264:` template re-encodes with libx264.
+A single source is a scalar in LightNVR's generator - a YAML list renders as
+`"cctv": - ffmpeg:...`, which is invalid. After the change: 0 transcode
+attempts, 0 failed segments, and closed segments carry `h264 + aac` and play.
+LightNVR 0.50.1 is the current release, so there is no upstream version to
+move to.
+
+## 11. Packing layout is slower on SSE2
+
+ncnn's `use_packing_layout` interleaves four channels per pixel so one SIMD
+load feeds four multiply-adds. It pays on wide SIMD with FMA; on SSE2 it does
+not, and yolo11n's graph crosses packed and unpacked layers often enough that
+the conversions dominate.
+
+| Model | packing on | packing off |
+| --- | --- | --- |
+| yolo11n 640x640, 2 threads | 955.7 ms | 886.2 ms |
+| nanodet_m 320x320, 2 threads | 129.1 ms | 122.9 ms |
+
+5-8% for a one-line change, with byte-identical output on six frames. Set to
+false in `nanodet_worker.cpp`.
+
+## 12. int8 helps dense convolutions only
+
+Quantised with `ncnn2table` (100 calibration frames) and `ncnn2int8`:
+
+| Model | fp32 | int8 | gain |
+| --- | --- | --- | --- |
+| yolo11n 640x640 | 886.2 ms | 716.6 ms | 1.24x |
+| yolo11n 320x320 | 196.1 ms | 166.0 ms | 1.18x |
+| nanodet_m 320x320 | 122.9 ms | 127.0 ms | none |
+
+yolo11n is dense-convolution dominated; nanodet_m is depthwise-dominated, and
+depthwise convolution has no int8 GEMM to exploit. A quantised model also
+requires the int8 forward path: running the int8 param/bin with
+`use_int8_inference=false` segfaults, because the weights are 1 byte with
+`int8_scale_term` and the fp32 kernels cannot consume them.
+
+Accuracy caveat: at the live gate int8 shifted confidences enough to lose the
+only true detection in the sample, so it was not adopted without a retuned
+threshold.
+
+## 13. Measure at the live aspect ratio, not square
+
+The camera is 1280x720, so the worker letterboxes to 640x384, not 640x640.
+Square benchmarks overstate the cost by the pixel count:
+
+| Geometry | yolo11n fp32 |
+| --- | --- |
+| 640x640 | 947.8 ms |
+| 640x384 (live) | 542.3 ms |
+
+1.77x. Every comparison that matters has to be run at the geometry the worker
+actually feeds, otherwise the numbers describe a different workload.
+
+## 14. A top-down view defeats COCO models, and agreement is not accuracy
+
+This camera is ceiling-mounted looking down at a half-visible white car roof
+and a large tree. Over 30 frames of the live scene at threshold 0.30:
+
+| Model | car | plant (tree) | notes |
+| --- | --- | --- | --- |
+| yolo11n 640 | 0/30 | 0/30 | 11/30 car only at 0.20, plus `tv` boxes |
+| nanodet_m 320 | 25/30 | 7/30 | 28/30 and 22/30 at 0.25 |
+| yolo26n 640 (ncnn) | - | - | 12 `refrigerator` boxes on the white roof |
+
+YOLO26n's failures were confirmed in PyTorch on the same frames, so they are
+the model's behaviour, not a decode bug: a white roof from above reads as
+`refrigerator`, and at 0.05 it labelled the scene `refrigerator` on 40/40
+frames. Its int8 quantisation collapsed to zero detections at 0.30.
+
+Export limits that made YOLO26 a dead end on ncnn: `dynamic=True` is rejected
+for that format, and Ultralytics disables the end2end (NMS-free) head for ncnn
+("This export format does not support end2end models"), so only a static
+384x640 graph with host-side NMS is possible. Forcing the one-to-one head fails
+in `pnnx` on `aten::meshgrid`.
+
+The methodological lesson is the important one: the first accuracy table used
+yolo11n as the reference, and yolo11n produced exactly one detection in 100
+frames. Agreement with a model that sees nothing is not accuracy - nanodet's
+"false positives" were the car and the tree that the reference missed. Any
+comparison here needs labels, not an incumbent.

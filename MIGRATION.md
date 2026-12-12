@@ -213,10 +213,56 @@ The worker must apply the threshold, which it does.
 | | |
 | --- | --- |
 | Path | `/home/axioo/objdet` |
-| Worker | `nanodet_worker` (ncnn, SSE2-only build), YOLO11n 640 default |
+| Worker | `nanodet_worker` (ncnn, SSE2-only build) |
+| Model | **nanodet_m at 320** (`DETECTD_MODEL=nanodet`), fp32 |
 | API | `detectd.py` on 127.0.0.1:9001, light-object-detect contract |
-| Model env | `DETECTD_MODEL=yolo11`, `DETECTD_THREADS=2` |
-| Measured | 0.65-0.99 s per frame here; 0.58 s on the T210 |
+| Threads | `DETECTD_THREADS=2` |
+| Measured | **175 ms** per frame at 320 (was ~650 ms with yolo11n at 640) |
+
+The model choice is measured, not inherited. This camera is ceiling-mounted
+looking down at a white car roof and a large tree, which is far outside COCO's
+viewpoint. At threshold 0.30 over 30 frames of the live scene:
+
+| Model | car | plant (tree) |
+| --- | --- | --- |
+| yolo11n 640 | 0/30 (11/30 only at 0.20) | 0/30 |
+| nanodet_m 320 | 25/30 | 7/30 |
+| nanodet_m 320 at 0.25 | 28/30 | 22/30 |
+
+nanodet is also 3.5x cheaper, so accuracy and cost move the same way here.
+`detection_object_filter` is `none`. Filtering to `car, potted plant` removes
+the wall's `bench` false positives, at the cost of suppressing every other
+class.
+
+Build note: `use_packing_layout = false` in `nanodet_worker.cpp`. ncnn's packed
+layout is 5-8% slower on SSE2 (955.7 vs 886.2 ms at 640x640), because the graph
+crosses packed and unpacked layers and the conversions cost more than the SIMD
+gain.
+
+## Recording: audio must arrive as AAC
+
+The camera's audio is 8 kHz mono G.711. LightNVR transcodes PCM to AAC with
+FAAC for MP4, and that encoder returns `AVERROR_EOF` while draining at the end
+of a segment (`Failed to transcode audio ... -541478725`). LightNVR treats it
+as a failed segment, retries into a new file, and leaves the aborted MP4 with
+no `moov` atom - unplayable, yet still marked `is_complete=1` in the database.
+Measured before the fix: 62 segment failures, each exactly paired with an audio
+transcode failure, against 57 successes in about three hours.
+
+The fix is to never let FAAC run, by feeding the recorder AAC and letting it
+copy. Set the per-stream go2rtc source override:
+
+```
+ffmpeg:rtsp://<id>:<password>@127.0.0.1:8999/live#video=copy#audio=aac
+```
+
+`#video=copy` is essential: the default `h264:` template re-encodes with
+libx264, which this CPU cannot afford. A single source is a scalar in
+LightNVR's generator; writing a YAML list produces invalid syntax
+(`"cctv": - ffmpeg:...`). The installer sets this field on the stream row.
+
+Verified after the change: 0 transcode attempts, 0 failed segments, and every
+closed segment carries `h264 + aac` and plays.
 
 ## Host hardening applied
 

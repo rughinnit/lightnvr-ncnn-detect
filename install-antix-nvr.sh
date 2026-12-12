@@ -2,6 +2,7 @@
 # install-antix-nvr.sh - rebuild this NVR node on antiX (runit) from scratch
 #
 #   sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
+#        [--detect-model nanodet|yolo11] \
 #        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102] \
 #        [--cam-mac 02:11:22:33:44:55]
 #
@@ -30,6 +31,7 @@ CAM_IP=""
 CAM_USER=""
 CAM_MAC=""
 LAN_ADDR=192.168.1.100/24
+DETECT_MODEL=nanodet
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n== %s\n' "$*"; }
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
         --user)     NVR_USER=$2; shift 2 ;;
         --iface)    NVR_IFACE=$2; shift 2 ;;
         --lan-addr) LAN_ADDR=$2; shift 2 ;;
+        --detect-model) DETECT_MODEL=$2; shift 2 ;;
         --cam-id)   CAM_ID=$2; shift 2 ;;
         --cam-pass) CAM_PASS=$2; shift 2 ;;
         --cam-ip)   CAM_IP=$2; shift 2 ;;
@@ -243,6 +246,10 @@ cat > /etc/sv/detectd/run <<EOF
 #!/bin/sh
 exec 2>&1
 cd $OBJ
+# Which detector to serve. nanodet_m at 320 is what this node runs: it finds
+# the car in a top-down view where yolo11n does not, and costs ~175 ms against
+# ~650 ms. Override with --detect-model yolo11 if that changes.
+export DETECTD_MODEL=$DETECT_MODEL
 exec chpst -u $NVR_USER /usr/bin/python3 detectd.py
 EOF
 cat > /etc/sv/detectd/log/run <<'EOF'
@@ -407,6 +414,12 @@ cid, cpw, cap = os.environ["CAM_ID"], os.environ["CAM_PASS"], int(os.environ["CA
 db = "/var/lib/lightnvr/data/database/lightnvr.db"
 url = f"rtsp://{cid}:{cpw}@127.0.0.1:8999/live"
 api = "http://localhost:9001/api/v1/detect"
+# Feed the recorder AAC instead of the camera's G.711. LightNVR transcodes PCM
+# to AAC with FAAC, and that encoder returns AVERROR_EOF while draining at the
+# end of a segment, which aborts the segment and leaves an unplayable MP4 with
+# no moov atom. With AAC upstream the recorder copies the audio and that path
+# never runs. Video is copied, not re-encoded.
+override = f"ffmpeg:rtsp://{cid}:{cpw}@127.0.0.1:8999/live#video=copy#audio=aac"
 con = sqlite3.connect(db); cur = con.cursor()
 
 # Never delete the row. Deleting resets everything the operator configured in
@@ -421,8 +434,8 @@ if exists:
              detection_api_url=?, detection_threshold=0.30, detection_interval=1,
              pre_detection_buffer=10, post_detection_buffer=30,
              is_onvif=1, onvif_username=?, onvif_password=?, onvif_port=8080,
-             ptz_enabled=1
-           where name='cctv'""", (url, api, cid, cpw))
+             ptz_enabled=1, go2rtc_source_override=?
+           where name='cctv'""", (url, api, cid, cpw, override))
     print("   stream exists: updated in place (UI state preserved)")
 else:
     cur.execute("""insert into streams
@@ -432,15 +445,15 @@ else:
        pre_detection_buffer, post_detection_buffer, is_onvif, record_audio,
        retention_days, max_storage_mb, onvif_username, onvif_password, onvif_port,
        detection_object_filter, detection_object_filter_list, tags, camera_uuid,
-       ptz_enabled)
+       ptz_enabled, go2rtc_source_override)
       values ('cctv', ?, 1, 1, 1280, 720, 20, 'h264', 5,
               1, 30, 1, 'api-detection',
               ?, 0.30, 1,
               10, 30, 1, 1,
               -1, ?, ?, ?, 8080,
               'none', '', 'cctv', ?,
-              1)""",
-              (url, api, cap, cid, cpw, str(uuid.uuid4())))
+              1, ?)""",
+              (url, api, cap, cid, cpw, str(uuid.uuid4()), override))
     print("   stream created")
 
 con.commit()
@@ -456,6 +469,7 @@ fi
 log "10. verification"
 sv status eth0-camera lightnvr detectd portguard multicast-route 2>&1 | sed 's/^/   /'
 echo -n "   detector: "; curl -s --max-time 5 http://127.0.0.1:9001/health || echo "no response"; echo
+echo "   model:    $DETECT_MODEL (DETECTD_MODEL in /etc/sv/detectd/run)"
 echo "   web UI:   $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3000/)"
 /sbin/ip route show 239.0.0.0/8 2>/dev/null | sed 's/^/   multicast: /'
 echo "   camera link: $(ip -4 -brief addr show "$NVR_IFACE" 2>/dev/null | awk '{print $2, $3}') MAC $(cat /sys/class/net/$NVR_IFACE/address 2>/dev/null)"
