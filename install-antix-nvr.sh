@@ -407,7 +407,7 @@ log "9b. creating the stream"
 if [ -n "$CAM_ID" ] && [ -n "$CAM_PASS" ] && [ -n "$CAM_IP" ]; then
     sv down lightnvr 2>/dev/null || true
     sleep 2
-    CAP_MB=$(df -m /var/lib/lightnvr | awk 'NR==2 {printf "%d", $2 * 0.7}')
+    CAP_MB=$(df -m /var/lib/lightnvr | awk 'NR==2 {printf "%d", $2 * 0.85}')
     CAM_ID="$CAM_ID" CAM_PASS="$CAM_PASS" CAP_MB="$CAP_MB" python3 - <<'INNER'
 import os, sqlite3, uuid
 cid, cpw, cap = os.environ["CAM_ID"], os.environ["CAM_PASS"], int(os.environ["CAP_MB"])
@@ -431,7 +431,7 @@ if exists:
     cur.execute("""update streams set
              url=?, enabled=1, streaming_enabled=1,
              detection_based_recording=1, detection_model='api-detection',
-             detection_api_url=?, detection_threshold=0.30, detection_interval=1,
+             detection_api_url=?, detection_threshold=0.25, detection_interval=1,
              pre_detection_buffer=10, post_detection_buffer=30,
              is_onvif=1, onvif_username=?, onvif_password=?, onvif_port=8080,
              ptz_enabled=1, go2rtc_source_override=?
@@ -448,7 +448,7 @@ else:
        ptz_enabled, go2rtc_source_override)
       values ('cctv', ?, 1, 1, 1280, 720, 20, 'h264', 5,
               1, 30, 1, 'api-detection',
-              ?, 0.30, 1,
+              ?, 0.25, 1,
               10, 30, 1, 1,
               -1, ?, ?, ?, 8080,
               'none', '', 'cctv', ?,
@@ -498,7 +498,7 @@ EOF
 if [ -n "$CAM_ID" ]; then
 cat <<EOF
      - the cctv stream is already defined: detection on, PTZ enabled, retention off
-     - threshold 0.15-0.30, interval 1, filter none, size cap as wanted
+     - threshold 0.25 (the stream API takes percent: PUT 25 stores 0.25), interval 1, filter none
 EOF
 else
 cat <<EOF

@@ -319,3 +319,64 @@ yolo11n as the reference, and yolo11n produced exactly one detection in 100
 frames. Agreement with a model that sees nothing is not accuracy - nanodet's
 "false positives" were the car and the tree that the reference missed. Any
 comparison here needs labels, not an incumbent.
+
+## 15. Detection is a sampler, not every frame
+
+`detection_interval = 1 s` does not mean one sample per second or per frame.
+With nanodet at 320 the detector was called about every 2.5 s (frame fetch,
+JPEG encode, HTTP, and ~150 ms inference). At the camera's 20 fps that is
+roughly 50 frames between two samples. A fast-moving object can pass entirely
+between samples. Continuous recording writes every frame; detection only sees
+one frame per cycle. Values of the interval below 1 fall back to the default of 5.
+
+## 16. Detection clips last as long as detections keep arriving
+
+A detection clip is 10 s pre-buffer + while detections continue + 30 s
+post-buffer, and every new detection resets the 30 s timer. With nanodet and
+no class filter the parked car, the tree and the white wall (`bench`) produced
+detections every few seconds, so the timer never expired: 39 clips ran longer
+than 30 minutes (15.75 GB), the longest 6 h 58 m. Those files are valid
+`h264 + aac`, not corrupt - one uninterrupted event while something stayed
+detected.
+
+## 17. Annotation-only mode: detection without detection clips
+
+`detection_based_recording = 0` stops detection entirely (measured: 0 detector
+calls in 35 s, `Total active detection streams: 0`). To keep detection and not
+write separate clips, the unified detection thread has an annotation-only mode:
+if continuous recording is active when the thread starts, it annotates the
+continuous recording and writes no `detection_*` clips. The startup order is
+the trap - at boot the detection thread starts before the continuous recorder
+has connected, so `annotation_only=false` and clips resume until a stream
+refresh restarts the thread. A runit hook (`/etc/sv/detect-annotate`) that
+posts `/api/streams/cctv/refresh` 30 s after each LightNVR start keeps the mode
+after reboots.
+
+## 18. The stream API takes detection_threshold as a percentage
+
+`PUT /api/streams/cctv {"detection_threshold": 0.25}` stores `0.0025`, which
+clamps to 0.01 and makes the detector return ~300 raw boxes per frame. The API
+unit is percent: `25` stores `0.250` and the detector is called with
+`thr=0.25`. `GET /api/streams` returns 25; the SQLite value is the fraction.
+The same convention applies when writing the row directly: 0.25 in the DB, 25
+through the API.
+
+## 19. V380Decoder has no two-way audio
+
+The ONVIF media capabilities list no audio and no backchannel, the RTSP
+DESCRIBE answer is `a=recvonly` with h264 and PCMA audio only, and the decoder
+API exposes PTZ, light, image and siren but no voice send. LightNVR can set
+`backchannel_enabled = 1` and appends `#backchannel=1` to RTSP sources, but the
+V380Decoder cannot receive it, and the recording source is an `ffmpeg:`
+transcode which LightNVR does not annotate with backchannel parameters at all.
+The phone app is the only talkback path for this camera.
+
+## 20. Storage quota is per stream, and the first fit is the one that counts
+
+`max_storage_mb` is the per-stream quota; `auto_delete_oldest = true` removes
+the oldest files once it is reached. This node runs at 127427 MB (85% of the
+149915 MB disk) with the global 30-day retention and 90-day detection
+retention. Before the quota change (70%, 104940 MB) the library was filling at
+11-15 GB/day, mostly from the long detection clips described in 16; with
+annotation-only clips gone, the disk is dominated by the 30 s continuous
+segments.

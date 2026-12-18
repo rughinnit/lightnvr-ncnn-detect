@@ -239,6 +239,67 @@ layout is 5-8% slower on SSE2 (955.7 vs 886.2 ms at 640x640), because the graph
 crosses packed and unpacked layers and the conversions cost more than the SIMD
 gain.
 
+### Settings as deployed
+
+| Setting | Value |
+| --- | --- |
+| detection_threshold | **0.25** (the stream API takes percent: `PUT 25` stores 0.25) |
+| detection_interval | 1 s (effective sample spacing ~2.5 s) |
+| pre / post buffer | 10 s / 30 s |
+| detection_object_filter | `none` |
+| detection_based_recording | 1 (required for detection to run at all) |
+| record (continuous) | 1, 30 s segments |
+| max_storage_mb | **127427** = 85% of the 149915 MB disk |
+| retention | global 30 d, detection 90 d, `auto_delete_oldest = true` |
+| backchannel_enabled | 0, not supported by V380Decoder |
+
+### Detection without separate clips (annotation-only mode)
+
+`detection_based_recording = 0` stops detection completely (measured: 0 detector
+calls in 35 s, `Total active detection streams: 0`). To keep detection and stop
+the separate `detection_*` clips, the unified detection thread has an
+annotation-only mode: **when continuous recording is active at the moment the
+thread starts, it annotates the continuous recording and writes no clips** -
+`Detection will annotate continuous recordings instead of writing separate
+detection clips; clips are only created while continuous recording is stopped`.
+
+Startup race: on a fresh start LightNVR starts the detection thread before the
+continuous recorder has actually connected (`annotation_only=false` at boot),
+and only then does recording become active. A stream refresh restarts the
+thread once recording is live and it enters annotation-only mode. The runit
+service `/etc/sv/detect-annotate` automates that: 30 s after each lightnvr
+start it POSTs `/api/streams/cctv/refresh` authenticated with the API key in
+`/etc/lightnvr/detect-annotate.key` (mode 600, issued by
+`POST /api/auth/users/1/api-key`). Verified across an `sv restart lightnvr`:
+the log shows `annotation_only=false` at boot, then the refresh and
+annotation-only mode, zero detection clips afterwards, detection still running.
+
+### Detection cadence: a sampler, not every frame
+
+`detection_interval = 1` s, but actual spacing between detector calls is about
+2.5 s (frame fetch, JPEG, HTTP overhead and ~150 ms inference at nanodet 320).
+At 20 fps that is roughly 50 camera frames between two samples. A fast event
+can fall between samples. Continuous recording stores every frame; detection
+only looks at one frame per cycle.
+
+### Two-way audio is not possible with this decoder
+
+V380Decoder's ONVIF media capabilities expose no audio and no backchannel, its
+RTSP DESCRIBE returns `a=recvonly` with h264 and PCMA audio only (no backchannel
+track), and its API offers PTZ, light, image and siren - no voice. LightNVR can
+set `backchannel_enabled = 1` (it appends `#backchannel=1` to RTSP sources),
+but there is nothing on the camera side to receive it, and the recording source
+is an `ffmpeg:` transcode that LightNVR does not even annotate with backchannel
+parameters. The phone app is the only talkback path on this camera.
+
+### The stream API takes detection_threshold as a percentage
+
+`PUT /api/streams/cctv {"detection_threshold": 0.25}` stores `0.0025`, which
+clamps to 0.01 and floods the detector (~300 raw detections per frame). The
+correct value is `25`: it stores 0.250 and the detector is called with
+`thr=0.25`. `GET /api/streams` returns 25 as well. In the SQLite row and the
+configuration the unit is the fraction 0.25.
+
 ## Recording: audio must arrive as AAC
 
 The camera's audio is 8 kHz mono G.711. LightNVR transcodes PCM to AAC with
@@ -339,7 +400,7 @@ stay `0`; that is what the device reports, not a missing probe.
 4. Set LightNVR web port 3000, `external_ip`, `stun_enabled = false`.
 5. Clone `~/objdet`, run `./build.sh` (SSE2, pinned ncnn commit) and
    `./fetch-models.sh`; the bundle already contains the built binaries and models.
-6. Add the stream, set `detection_based_recording = 1`, threshold 0.15-0.30,
+6. Add the stream, set `detection_based_recording = 1`, threshold 0.25 (API: 25),
    interval 1, filter none, retention -1, size cap as desired.
 7. Apply the nft guard and the hidepid fstab line.
 8. Set the clock: these machines have no NTP on the camera LAN and dead RTCs.
