@@ -380,3 +380,27 @@ retention. Before the quota change (70%, 104940 MB) the library was filling at
 11-15 GB/day, mostly from the long detection clips described in 16; with
 annotation-only clips gone, the disk is dominated by the 30 s continuous
 segments.
+
+## 21. A segment can stall forever waiting for a keyframe
+
+On 2026-12-19 04:41:11 the continuous recorder rotated into a new segment; 30 s
+later it logged `Wall-clock duration limit of 30 seconds reached, waiting for
+next key frame` and never found one. The writer wrote about eight minutes (78
+MB) and then sat silent while LightNVR kept reporting `Recording state for
+stream cctv: 1 (active)` - "active" only means the thread is alive, not that
+anything is being written. Detection was unaffected all night (it samples
+go2rtc snapshots, which kept working). At 09:20 the stream reconnected after
+detection packet timeouts; the writer received packets with an out-of-range
+audio DTS (`Audio DTS value exceeds MP4 format limit: 3664328471`,
+`Error writing audio frame: -22`), disabled audio for that segment, refreshed
+the RTSP input - and still never started another segment. Recording stayed
+dead for 11 hours until `sv restart lightnvr` at 15:49: it finalized the stuck
+file (78 MB, 16782 s of playable video, no decode errors) and new 30 s segments
+started immediately. Five seconds' worth of keyframes in the healthy stream: 10
+I-frames in a 20 s sample.
+
+Guard: `/etc/sv/record-watchdog` runs every 60 s; if `streams.record = 1` and
+the newest `recording_*.mp4` has not been written for more than 180 s it
+restarts lightnvr (at most once per 10 minutes) and logs why. The
+`detect-annotate` service then re-enters annotation-only mode by itself. This
+would have caught the 04:41 stall by 04:45 instead of 11 hours later.

@@ -344,7 +344,18 @@ closed segment carries `h264 + aac` and plays.
 | journalctl | `/var/log/<name>/current` via svlogd |
 | fstab hidepid | same, but remount is `mount -o remount,hidepid=2 /proc` |
 
-Services to create: `eth0-camera`, `lightnvr`, `detectd`, `v380decoder`, `portguard`, `multicast-route`.
+Services to create: `eth0-camera`, `lightnvr`, `detectd`, `v380decoder`, `portguard`, `multicast-route`, `detect-annotate`, `record-watchdog`.
+
+`detect-annotate` and `record-watchdog` are host-side guards for issues found on
+this build:
+
+- `detect-annotate` re-enters annotation-only detection 30 s after each
+  LightNVR start (API key in `/etc/lightnvr/detect-annotate.key`, mode 600).
+- `record-watchdog` restarts LightNVR if `streams.record = 1` and the newest
+  `recording_*.mp4` has not been written for >180 s (at most once per 10 min).
+  On 2026-12-19 the recorder stalled indefinitely on "waiting for next key
+  frame" and recording was dead for 11 hours while services reported active;
+  see finding 21.
 
 ### Passwordless sudo, correctly
 
