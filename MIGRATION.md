@@ -244,7 +244,8 @@ gain.
 | Setting | Value |
 | --- | --- |
 | detection_threshold | **0.25** (the stream API takes percent: `PUT 25` stores 0.25) |
-| detection_interval | 1 s (effective sample spacing ~2.5 s) |
+| detection_interval | 1 s |
+| detection_url | **`rtsp://127.0.0.1:8554/cctv`** - dedicated detection stream, samples every 1.0 s |
 | pre / post buffer | 10 s / 30 s |
 | detection_object_filter | `none` |
 | detection_based_recording | 1 (required for detection to run at all) |
@@ -276,11 +277,20 @@ annotation-only mode, zero detection clips afterwards, detection still running.
 
 ### Detection cadence: a sampler, not every frame
 
-`detection_interval = 1` s, but actual spacing between detector calls is about
-2.5 s (frame fetch, JPEG, HTTP overhead and ~150 ms inference at nanodet 320).
-At 20 fps that is roughly 50 camera frames between two samples. A fast event
-can fall between samples. Continuous recording stores every frame; detection
-only looks at one frame per cycle.
+Without `detection_url`, detection runs on the main stream and only on
+keyframes: `detection_interval = 1` s but the camera's keyframe spacing
+(~2 s) makes the actual spacing ~2.5-3 s. That is roughly 50 camera frames
+between two samples; a fast event can fall between samples.
+
+Setting the stream's `detection_url` to `rtsp://127.0.0.1:8554/cctv` makes
+LightNVR open a second consumer as a dedicated detection stream. Its thread
+decodes continuously and samples whenever `detection_interval` has elapsed,
+with no keyframe gate: measured **median 1.0 s, min 1, max 1** over 39 gaps,
+against 3.0 s before, at +0.1 load and +3 C (load 0.46, 50 C). 1 s is the floor:
+`detection_interval` is an integer of seconds and values below 1 fall back to
+the default of 5; going faster would need a code change. Continuous recording
+still stores every frame at 20 fps; detection looks at one decoded frame per
+second.
 
 ### Two-way audio is not possible with this decoder
 

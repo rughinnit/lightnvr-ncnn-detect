@@ -323,11 +323,19 @@ comparison here needs labels, not an incumbent.
 ## 15. Detection is a sampler, not every frame
 
 `detection_interval = 1 s` does not mean one sample per second or per frame.
-With nanodet at 320 the detector was called about every 2.5 s (frame fetch,
-JPEG encode, HTTP, and ~150 ms inference). At the camera's 20 fps that is
-roughly 50 frames between two samples. A fast-moving object can pass entirely
-between samples. Continuous recording writes every frame; detection only sees
-one frame per cycle. Values of the interval below 1 fall back to the default of 5.
+Without a dedicated detection stream the detector runs on the main stream only
+on keyframes (the source: `if (is_keyframe && time_since_last_check >= detection_interval)`).
+The camera's keyframes are ~2 s apart, so samples arrived every ~2.5-3 s
+(median 3.0 s). At 20 fps that is roughly 50 frames between two samples; a
+fast-moving object can pass entirely between samples. Continuous recording
+writes every frame; detection only sees one frame per cycle. Values of the
+interval below 1 fall back to the default of 5.
+
+Setting the stream's `detection_url` to `rtsp://127.0.0.1:8554/cctv` fixes the
+cadence without a patch: LightNVR opens a second RTSP consumer and its
+detection stream thread decodes continuously, sampling every `detection_interval`
+with no keyframe gate. Measured flat **1.0 s** (min 1, max 1) against 3.0 s
+before, for +0.1 load and +3 C (0.46 load, 50 C) on this box.
 
 ## 16. Detection clips last as long as detections keep arriving
 

@@ -420,6 +420,11 @@ api = "http://localhost:9001/api/v1/detect"
 # no moov atom. With AAC upstream the recorder copies the audio and that path
 # never runs. Video is copied, not re-encoded.
 override = f"ffmpeg:rtsp://{cid}:{cpw}@127.0.0.1:8999/live#video=copy#audio=aac"
+# Dedicated detection stream. Without it detection runs on the main stream and
+# only on keyframes (every ~2.5-3 s here). With detection_url set, LightNVR's
+# detection thread decodes this second consumer continuously and samples every
+# detection_interval (1 s, the minimum) -- measured flat 1.0 s at +0.1 load.
+det_url = "rtsp://127.0.0.1:8554/cctv"
 con = sqlite3.connect(db); cur = con.cursor()
 
 # Never delete the row. Deleting resets everything the operator configured in
@@ -432,28 +437,29 @@ if exists:
              url=?, enabled=1, streaming_enabled=1,
              detection_based_recording=1, detection_model='api-detection',
              detection_api_url=?, detection_threshold=0.25, detection_interval=1,
+             detection_url=?,
              pre_detection_buffer=10, post_detection_buffer=30,
              is_onvif=1, onvif_username=?, onvif_password=?, onvif_port=8080,
              ptz_enabled=1, go2rtc_source_override=?
-           where name='cctv'""", (url, api, cid, cpw, override))
+           where name='cctv'""", (url, api, det_url, cid, cpw, override))
     print("   stream exists: updated in place (UI state preserved)")
 else:
     cur.execute("""insert into streams
       (name, url, enabled, streaming_enabled, width, height, fps, codec, priority,
        record, segment_duration, detection_based_recording, detection_model,
-       detection_api_url, detection_threshold, detection_interval,
+       detection_api_url, detection_threshold, detection_interval, detection_url,
        pre_detection_buffer, post_detection_buffer, is_onvif, record_audio,
        retention_days, max_storage_mb, onvif_username, onvif_password, onvif_port,
        detection_object_filter, detection_object_filter_list, tags, camera_uuid,
        ptz_enabled, go2rtc_source_override)
       values ('cctv', ?, 1, 1, 1280, 720, 20, 'h264', 5,
               1, 30, 1, 'api-detection',
-              ?, 0.25, 1,
+              ?, 0.25, 1, ?,
               10, 30, 1, 1,
               -1, ?, ?, ?, 8080,
               'none', '', 'cctv', ?,
               1, ?)""",
-              (url, api, cap, cid, cpw, str(uuid.uuid4()), override))
+              (url, api, det_url, cap, cid, cpw, str(uuid.uuid4()), override))
     print("   stream created")
 
 con.commit()
