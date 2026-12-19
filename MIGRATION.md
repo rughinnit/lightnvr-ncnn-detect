@@ -440,3 +440,19 @@ stay `0`; that is what the device reports, not a missing probe.
 | Camera password | `v380.env` (V380_PASSWORD) |
 | LightNVR admin | database only; default is admin/admin with forced change |
 
+
+## Patched LightNVR binary (local build)
+
+The stock 0.51.1 release caps `/api/detection/results` at 20 rows per query,
+which breaks the playback overlay at 1 Hz detection (see finding 22). The
+running binary is therefore a local build of tag v0.51.1:
+
+- source: `/root/lightnvr-build` (Release, `ENABLE_SOD=OFF`, `ENABLE_LITERT=OFF`, `BUILD_TESTS=OFF`, go2rtc ON, libuv+llhttp)
+- patch: `docs/patches/lightnvr-0.51.1-unbounded-detections.patch`
+  (`MAX_DETECTIONS` 20 -> 200 for live queries; playback queries allocate rows
+  dynamically with no cap)
+- installed at `/usr/bin/lightnvr`; the official 0.51.1 binary is kept at
+  `/root/lightnvr-0.51.1-official.bak`
+
+Verified after install: a 31 s segment returns 81/81 detections covering +0 to
++31 s; a 300 s window returns 592/592 (120 KB JSON).

@@ -412,3 +412,18 @@ the newest `recording_*.mp4` has not been written for more than 180 s it
 restarts lightnvr (at most once per 10 minutes) and logs why. The
 `detect-annotate` service then re-enters annotation-only mode by itself. This
 would have caught the 04:41 stall by 04:45 instead of 11 hours later.
+
+## 22. Playback hides all but the last 20 detections
+
+`GET /api/detection/results/:stream?start=&end=` (what the timeline playback
+overlay calls once per recording) was capped at `MAX_DETECTIONS = 20` rows,
+newest first (`ORDER BY timestamp DESC LIMIT 20`). With detection at 1 Hz and
+2-3 labels per sample a 31 s segment holds ~66-81 rows, so the overlay only
+received the final ~9 seconds and the rest of the segment showed no boxes.
+Before the 1 Hz change a segment held <= 20 rows and the cap went unnoticed.
+
+Fixed by building LightNVR 0.51.1 from source with `docs/patches/lightnvr-0.51.1-unbounded-detections.patch`:
+`MAX_DETECTIONS` raised to 200 for live queries, and playback queries (explicit
+start/end range) read into a heap array grown with `realloc` with no cap.
+Measured after install: a 31 s segment returned 81 of 81 rows covering +0 to
++31 s; a 300 s window returned 592 of 592 rows (120 KB JSON).

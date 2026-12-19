@@ -1,0 +1,248 @@
+diff --git a/include/database/db_detections.h b/include/database/db_detections.h
+index 3162922..da11c07 100644
+--- a/include/database/db_detections.h
++++ b/include/database/db_detections.h
+@@ -265,4 +265,17 @@ int get_unique_detection_labels_for_cameras_on_connection(
+  */
+ int update_detections_recording_id(const char *stream_name, uint64_t recording_id, time_t since_time);
+ 
++/** One detection row for playback (heap array, unbounded count). */
++typedef struct {
++    detection_t det;
++    time_t timestamp;
++    time_t end_timestamp;
++} detection_row_t;
++
++/* Read every detection in the window for an authorized camera, no fixed cap.
++ * Caller frees *rows with free(). Returns row count or -1 on error. */
++int get_detection_rows_for_camera_readonly(const char *camera_uuid,
++    const char *legacy_stream_name, detection_row_t **rows,
++    uint64_t max_age, time_t start_time, time_t end_time);
++
+ #endif // LIGHTNVR_DB_DETECTIONS_H
+diff --git a/include/video/detection_result.h b/include/video/detection_result.h
+index da16cc8..3b9b27d 100644
+--- a/include/video/detection_result.h
++++ b/include/video/detection_result.h
+@@ -8,7 +8,7 @@
+ #ifndef DETECTION_RESULT_H
+ #define DETECTION_RESULT_H
+ 
+-#define MAX_DETECTIONS 20
++#define MAX_DETECTIONS 200  // raised from 20: playback API also uses this as its per-query row cap
+ #define MAX_LABEL_LENGTH 32
+ #define MAX_ZONE_ID_LENGTH 32
+ 
+diff --git a/src/database/db_detections.c b/src/database/db_detections.c
+index 31d49ef..f458441 100644
+--- a/src/database/db_detections.c
++++ b/src/database/db_detections.c
+@@ -848,6 +848,82 @@ int get_detection_results_for_camera_readonly(const char *camera_uuid,
+     return result->count;
+ }
+ 
++int get_detection_rows_for_camera_readonly(const char *camera_uuid,
++    const char *legacy_stream_name, detection_row_t **rows_out,
++    uint64_t max_age, time_t start_time, time_t end_time) {
++    if (!camera_uuid || !*camera_uuid || !legacy_stream_name || !rows_out)
++        return -1;
++    *rows_out = NULL;
++    sqlite3 *connection = NULL;
++    if (db_open_readonly_connection(&connection) != 0) return -1;
++    sqlite3_busy_timeout(connection, 1000);
++    time_t now = time(NULL);
++    time_t lower = (start_time > 0) ? start_time : 0;
++    if (max_age > 0) {
++        time_t age_lower = now - (time_t)max_age;
++        if (lower <= 0 || lower < age_lower)
++            lower = age_lower;
++    }
++    sqlite3_int64 upper = (end_time > 0) ? (sqlite3_int64)end_time : INT64_MAX;
++    const char *sql =
++        "SELECT timestamp, event_end, label, confidence, x, y, width, height, track_id, zone_id FROM ("
++        "SELECT timestamp, timestamp AS event_end, label, confidence, x, y, width, height, track_id, zone_id "
++        "FROM detections WHERE (camera_uuid=?1 OR "
++        "((camera_uuid IS NULL OR camera_uuid='') AND stream_name=?2)) "
++        "AND (source IS NULL OR source!='external_motion') "
++        "AND timestamp>=?3 AND timestamp<=?4 "
++        "UNION ALL "
++        "SELECT timestamp, COALESCE(event_end_time, ?5) AS event_end, label, confidence, x, y, width, height, track_id, zone_id "
++        "FROM detections WHERE (camera_uuid=?1 OR "
++        "((camera_uuid IS NULL OR camera_uuid='') AND stream_name=?2)) "
++        "AND source='external_motion' "
++        "AND COALESCE(event_end_time, ?5)>=?3 AND timestamp<=?4 "
++        ") ORDER BY timestamp ASC";
++    sqlite3_stmt *statement = NULL;
++    int rc = sqlite3_prepare_v2(connection, sql, -1, &statement, NULL);
++    detection_row_t *rows = NULL;
++    size_t cap = 0, n = 0;
++    if (rc == SQLITE_OK) {
++        sqlite3_bind_text(statement, 1, camera_uuid, -1, SQLITE_TRANSIENT);
++        sqlite3_bind_text(statement, 2, legacy_stream_name, -1, SQLITE_TRANSIENT);
++        sqlite3_bind_int64(statement, 3, (sqlite3_int64)lower);
++        sqlite3_bind_int64(statement, 4, upper);
++        sqlite3_bind_int64(statement, 5, (sqlite3_int64)now);
++        while ((rc = sqlite3_step(statement)) == SQLITE_ROW) {
++            if (n == cap) {
++                size_t ncap = cap ? cap * 2 : 64;
++                detection_row_t *nr = (detection_row_t *)realloc(rows, ncap * sizeof(*rows));
++                if (!nr) { free(rows); rows = NULL; n = 0; rc = SQLITE_NOMEM; break; }
++                rows = nr; cap = ncap;
++            }
++            detection_row_t *row = &rows[n];
++            memset(row, 0, sizeof(*row));
++            row->timestamp = (time_t)sqlite3_column_int64(statement, 0);
++            row->end_timestamp = (time_t)sqlite3_column_int64(statement, 1);
++            const char *label = (const char *)sqlite3_column_text(statement, 2);
++            safe_strcpy(row->det.label, label ? label : "unknown", MAX_LABEL_LENGTH, 0);
++            row->det.confidence = (float)sqlite3_column_double(statement, 3);
++            row->det.x = (float)sqlite3_column_double(statement, 4);
++            row->det.y = (float)sqlite3_column_double(statement, 5);
++            row->det.width = (float)sqlite3_column_double(statement, 6);
++            row->det.height = (float)sqlite3_column_double(statement, 7);
++            row->det.track_id = sqlite3_column_type(statement, 8) == SQLITE_NULL
++                ? -1 : sqlite3_column_int(statement, 8);
++            const char *zone_id = (const char *)sqlite3_column_text(statement, 9);
++            safe_strcpy(row->det.zone_id, zone_id ? zone_id : "", sizeof(row->det.zone_id), 0);
++            n++;
++        }
++    }
++    sqlite3_finalize(statement);
++    db_close_readonly_connection(connection);
++    if (rc != SQLITE_DONE) {
++        free(rows);
++        return -1;
++    }
++    *rows_out = rows;
++    return (int)n;
++}
++
+ int get_detection_results_readonly(const char *stream_name,
+                                    detection_result_t *result,
+                                    time_t *timestamps, time_t *end_timestamps,
+diff --git a/src/web/api_handlers_detection.c b/src/web/api_handlers_detection.c
+index 95403e1..552ac88 100644
+--- a/src/web/api_handlers_detection.c
++++ b/src/web/api_handlers_detection.c
+@@ -118,19 +118,32 @@ void handle_get_detection_results(const http_request_t *req, http_response_t *re
+     memset(timestamps, 0, sizeof(timestamps));
+     memset(end_timestamps, 0, sizeof(end_timestamps));
+     
++    // Playback (explicit start/end range) reads through a heap array with no
++    // fixed row cap; the fixed detection_result_t array only fits one live frame.
++    detection_row_t *rows = NULL;
++    int count = 0;
++    bool playback_range = (start_time > 0 || end_time > 0);
++
+     // Get persisted event ranges. Ordinary model detections have identical
+     // start/end values; external motion start/stop events may span segments.
+     phase = api_phase_begin(req, "detection result database snapshot");
+-    int count = get_detection_results_for_camera_readonly(camera.camera_uuid, stream_name, &result,
+-                                               timestamps, end_timestamps,
+-                                               max_age, start_time, end_time);
++    if (playback_range) {
++        count = get_detection_rows_for_camera_readonly(camera.camera_uuid, stream_name, &rows,
++                                                       max_age, start_time, end_time);
++    } else {
++        count = get_detection_results_for_camera_readonly(camera.camera_uuid, stream_name, &result,
++                                                   timestamps, end_timestamps,
++                                                   max_age, start_time, end_time);
++    }
+     api_phase_end(&phase);
+-    
++
+     if (count < 0) {
++        free(rows);
+         log_error("Failed to get detections from database for stream: %s", stream_name);
+         http_response_set_json_error(res, 500, "Failed to get detection results");
+         return;
+     }
++    int det_count = playback_range ? count : result.count;
+     
+     // Create JSON response
+     cJSON *response = cJSON_CreateObject();
+@@ -197,46 +210,53 @@ void handle_get_detection_results(const http_request_t *req, http_response_t *re
+     // per detection. Additive: unlinked detections carry no "observation".
+     // Heap, not stack: each link embeds a full annotation (~0.6 KiB).
+     observation_detection_link_t *links = NULL;
+-    if (result.count > 0 && lightnvr_uuid_is_valid(camera.camera_uuid))
+-        links = calloc((size_t)result.count, sizeof(*links));
++    if (det_count > 0 && lightnvr_uuid_is_valid(camera.camera_uuid))
++        links = calloc((size_t)det_count, sizeof(*links));
+     if (links) {
+-        observation_detection_ref_t refs[MAX_DETECTIONS];
+-        for (int i = 0; i < result.count; i++) {
+-            refs[i].label = result.detections[i].label;
+-            refs[i].timestamp = (int64_t)timestamps[i];
+-        }
+-        phase = api_phase_begin(req, "detection observation link");
+-        if (db_observation_link_detections(camera.camera_uuid, refs, (size_t)result.count,
+-                                           links) != DB_OBS_OK) {
+-            log_warn("Observation links unavailable for stream %s", stream_name);
++        observation_detection_ref_t *refs = calloc((size_t)det_count, sizeof(*refs));
++        if (refs) {
++            for (int i = 0; i < det_count; i++) {
++                refs[i].label = playback_range ? rows[i].det.label : result.detections[i].label;
++                refs[i].timestamp = (int64_t)(playback_range ? rows[i].timestamp : timestamps[i]);
++            }
++            phase = api_phase_begin(req, "detection observation link");
++            if (db_observation_link_detections(camera.camera_uuid, refs, (size_t)det_count,
++                                               links) != DB_OBS_OK) {
++                log_warn("Observation links unavailable for stream %s", stream_name);
++            }
++            api_phase_end(&phase);
++            free(refs);
+         }
+-        api_phase_end(&phase);
+     }
+ 
+     // Add each detection to the array
+-    for (int i = 0; i < result.count; i++) {
++    for (int i = 0; i < det_count; i++) {
+         cJSON *detection = cJSON_CreateObject();
+         if (!detection) {
+             log_error("Failed to create detection JSON object");
+             continue;
+         }
+-        
++        const detection_t *d = playback_range ? &rows[i].det : &result.detections[i];
++        time_t dts = playback_range ? rows[i].timestamp : timestamps[i];
++        time_t dend = playback_range ? rows[i].end_timestamp : end_timestamps[i];
++
+         // Add detection properties
+-        cJSON_AddStringToObject(detection, "label", result.detections[i].label);
+-        cJSON_AddNumberToObject(detection, "confidence", result.detections[i].confidence);
+-        cJSON_AddNumberToObject(detection, "x", result.detections[i].x);
+-        cJSON_AddNumberToObject(detection, "y", result.detections[i].y);
+-        cJSON_AddNumberToObject(detection, "width", result.detections[i].width);
+-        cJSON_AddNumberToObject(detection, "height", result.detections[i].height);
+-        cJSON_AddNumberToObject(detection, "timestamp", (double)timestamps[i]);
+-        cJSON_AddNumberToObject(detection, "end_timestamp", (double)end_timestamps[i]);
++        cJSON_AddStringToObject(detection, "label", d->label);
++        cJSON_AddNumberToObject(detection, "confidence", d->confidence);
++        cJSON_AddNumberToObject(detection, "x", d->x);
++        cJSON_AddNumberToObject(detection, "y", d->y);
++        cJSON_AddNumberToObject(detection, "width", d->width);
++        cJSON_AddNumberToObject(detection, "height", d->height);
++        cJSON_AddNumberToObject(detection, "timestamp", (double)dts);
++        cJSON_AddNumberToObject(detection, "end_timestamp", (double)dend);
+         cJSON *observation = links ? observation_detection_link_to_json(&links[i]) : NULL;
+         if (observation) cJSON_AddItemToObject(detection, "observation", observation);
+-        
++
+         cJSON_AddItemToArray(detections_array, detection);
+     }
+-    
++
+     free(links);
++    free(rows);
+ 
+     // Convert to string
+     char *json_str = cJSON_PrintUnformatted(response);
+@@ -255,5 +275,5 @@ void handle_get_detection_results(const http_request_t *req, http_response_t *re
+     cJSON_Delete(response);
+     
+     log_info("Successfully handled GET /api/detection/results/%s request, returned %d detections",
+-             stream_name, result.count);
++             stream_name, det_count);
+ }
