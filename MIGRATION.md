@@ -214,41 +214,44 @@ The worker must apply the threshold, which it does.
 | --- | --- |
 | Path | `/home/axioo/objdet` |
 | Worker | `nanodet_worker` (ncnn, SSE2-only build) |
-| Models | **nanodet_m at 416 + nanodet-plus-m_416 at 416** (`DETECTD_MODEL=nanodet:416,nanodet_plus:416`), fp32 |
+| Models | **three passes of nanodet_m**: `nanodet:320@0.26,nanodet_raw:360,nanodet_raw:447@0.27`, fp32 |
 | API | `detectd.py` on 127.0.0.1:9001, light-object-detect contract |
 | Threads | one OpenMP thread per worker, run concurrently by `detectd.py` |
-| Measured | **~510 ms** per request live, 1.0 s cadence kept (was 150 ms with one model) |
+| Measured | **~510 ms** per request live, median 1.01 s cadence kept |
 
-`detectd.py` accepts a comma-separated list of `<kind>[:size]` specs and merges
-the workers' same-label overlapping boxes (IoU > 0.5, higher confidence wins).
-`nanodet_worker` supports the old separate-head `nanodet` graphs, the combined
-`nanodet_plus` head (input `data`, output `output` of shape 112 x anchors,
-strides 8/16/32/64) and `yolo11`.
+`detectd.py` accepts a comma-separated list of `<kind>[:size][@min_conf]` specs
+and merges same-label boxes that overlap (IoU > 0.5) or nest inside a stronger
+box (overlap / smaller area > 0.8). `nanodet_worker` supports `nanodet`,
+`nanodet_raw` (same separate-head graph without the automatic low-light contrast
+stretch), the combined `nanodet_plus` head (input `data`, output `output` of
+shape 112 x anchors, strides 8/16/32/64) and `yolo11`.
 
-The pair is deliberate. On 2026-12-19 at 18:27:13-14 a motorcycle with rider
-crossed right to left in about 1.5 s and was not detected: the 1 Hz sampler
-only caught the blurred entrance frames, and `nanodet_m` at 320 scored the
-bike as `motorcycle` 0.13 / `person` 0.19, below the 0.25 gate. At 416
-`nanodet_m` reaches `motorcycle` 0.26 and `person` 0.29, but it misses the
-foreground car on daytime frames (1/21 at 0.25). Upstream
-`nanodet-plus-m_416` (NanoDet-Plus-m, 416, COCO mAP 30.4) detects the car
-(0.27-0.31 foreground roof, 5/5 daytime frames at 0.34-0.42), the tree as
-`potted plant` (0.26-0.36) and the rider as `person` (0.39), but labels the
-bike `truck`/`boat`. Running both and merging covers all four labels at the
-0.25 threshold: person 0.39, motorcycle 0.26, car 0.29-0.31, potted plant
-0.26-0.36 across the 18:27:13.0-14.5 frames. Eleven other model/size
-combinations (yolo11n/s/m, yolov8n/s, yolo26n/s, nanodet-plus-m-1.5x_416)
-were evaluated on the same frames and none emitted `motorcycle` at 0.25; see
-finding 23 for the table.
+The three passes exist for two scenes on this fixed camera, with no class filter:
+
+- Earlier incident: on 2026-12-19 at 18:27:13-14 a motorcycle with rider crossed
+  right to left in about 1.5 s and was missed at 0.25 by `nanodet_m` 320
+  (`motorcycle` 0.13, `person` 0.19 on the blurred entrance frame). At 447 on
+  the raw frame the same graph reaches `motorcycle` 0.35 and `person` 0.32 at
+  13.75, plus `potted plant` 0.32.
+- Later report: at 20:44 the road was empty (only the parked car roof bottom-left
+  and the tree right; a motion scan of 20:43:47-20:45:19 found no moving object),
+  yet the 416 pair wrote ~205 rows in 60 s, mostly `boat` (110) and `truck` (54).
+  Three passes fix that: `nanodet` 320 on the stretched night frame gives only
+  `car` on 29/29 frames (the one edge `boat` 0.255 at 0.26 floor disappears),
+  `nanodet_raw` 360 gives only `potted plant` on 29/29 frames, and
+  `nanodet_raw` 447 at the 0.27 floor keeps the passing `motorcycle`/`person`
+  while its raw-frame wall boxes (`umbrella`/`boat` 0.25-0.26) drop. After
+  merging, all 29 frames from 20:44 return exactly `car` + `potted plant`
+  (one of each) through the live API.
 
 `GOMP_SPINCOUNT=0` is set in `/etc/sv/detectd/run`. With the default libgomp
 spin count, back-to-back requests on the two-core T6400 spent 0.9-1.0 CPU-s
 per NanoDet-m 320 frame instead of 0.2 CPU-s as idle OpenMP threads spun
 against the worker; passive wait cut it back to 0.2 s. Live temperature stays
-around 55-62 C at load ~1.2 with the pair running.
+around 60-62 C with the three passes running.
 
 Earlier single-model comparison from the initial bring-up (threshold 0.30;
-superseded by finding 23 for model choice):
+superseded by findings 23-25 for model choice):
 
 | Model | car | plant (tree) |
 | --- | --- | --- |

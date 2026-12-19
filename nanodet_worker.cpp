@@ -5,7 +5,7 @@
 // Coordinates are normalized 0-1, confidence 0-1, matching the
 // light-object-detect wire format used by LightNVR's api detection engine.
 //
-// usage: nanodet_worker <param> <bin> <threads> [nanodet|yolo11|nanodet_plus] [size]
+// usage: nanodet_worker <param> <bin> <threads> [nanodet|nanodet_raw|nanodet_plus|yolo11] [size]
 //
 // Both models are COCO 80 classes. nanodet runs at 320, yolo11 at 640; both
 // letterbox the frame and report boxes in normalized source-frame coordinates.
@@ -399,9 +399,11 @@ int main(int argc, char** argv)
     const std::string model = argc > 4 ? argv[4] : "nanodet";
     const bool is_yolo11 = (model == "yolo11");
     const bool is_nanodet_plus = (model == "nanodet_plus");
+    const bool is_nanodet_raw = (model == "nanodet_raw");
 
     const int target_size = argc > 5 ? atoi(argv[5])
-                                     : (is_yolo11 ? 640 : (is_nanodet_plus ? 416 : 320));
+                                     : (is_yolo11 ? 640
+                                        : (is_nanodet_plus ? 416 : (is_nanodet_raw ? 360 : 320)));
     const float nms_threshold = is_yolo11 ? 0.45f : 0.5f;
     const int max_stride = 32;
 
@@ -458,7 +460,10 @@ int main(int argc, char** argv)
 
         float luma = mean_luma(bgr);
         const bool night = (luma < 60.f);
-        if (night) stretch_contrast(bgr, luma);
+        // nanodet_raw is the same graph without automatic contrast stretch:
+        // at 360/447 the raw night frame keeps the tree as potted plant while
+        // the stretched frame yields the car at 320.
+        if (night && !is_nanodet_raw) stretch_contrast(bgr, luma);
 
         // the threshold is LightNVR's decision; use it as sent, only guarding
         // against nonsense values

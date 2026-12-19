@@ -493,6 +493,9 @@ motorcycle 0.26 + car 0.30 + boat 0.35; `d_022` -> truck 0.29 + potted plant
 0.29; `d_023` -> potted plant 0.36 + car 0.28/0.28. So all four labels
 (motorcycle, person, car, potted plant) are emitted above 0.25 in the window,
 and the foreground car is detected on 6 of the 7 crossing frames.
+Superseded for deployment by finding 25: the 416 pair produced too many false
+labels on the empty 20:44 scene, and the three-pass `nanodet_m` setup replaced
+it while keeping this crossing detected.
 
 Live cost after deploying: ~510 ms per request (0.50-0.56 s in the detectd
 log), median cadence 1.0 s. The periodic ~2 s gap every ~35 samples in the
@@ -516,3 +519,46 @@ environment brought every request to 0.18-0.21 CPU-s and ~200 ms wall even
 back to back; the live detectd latency stayed at 500-560 ms for the pair.
 `/etc/sv/detectd/run` exports `GOMP_SPINCOUNT=0` and the installer does the
 same.
+
+## 25. An empty 20:44 road must show only car and plant, not boat and truck
+
+At 20:44 on 2026-12-19 the road gate was open and the scene held only the
+parked car roof (bottom-left) and the tree (right). Extraction of 29 frames at
+2 s intervals across 20:44:00-20:44:56 plus a per-frame difference scan from
+20:43:47 to 20:45:19 found no moving object. The deployed 416 pair still wrote
+205 detections in that minute (API response for 20:44:00-20:44:59): `boat`
+110, `truck` 54, `potted plant` 22, `person` 6, `car` 6, `umbrella` 4,
+`bench` 2, `surfboard` 1. The stream has `detection_object_filter = none` and
+`filter_classes` empty; no class filter is used or wanted.
+
+The clean combination is three passes of the same `nanodet_m` graph at
+different scales/preprocessing, each with one thread and run concurrently:
+
+| Pass | Input behaviour | Role | Evidence |
+| --- | --- | --- | --- |
+| `nanodet:320@0.26` | auto contrast stretch when luma < 60 | `car` | 29/29 frames, one car 0.27-0.49; the only stray `boat` 0.255 on the left wall at 20:44:36 drops at the 0.26 floor |
+| `nanodet_raw:360` | no contrast stretch | `potted plant` | 29/29 frames, only `potted plant` at 0.25 (35 boxes, lower branch box nested) |
+| `nanodet_raw:447@0.27` | no contrast stretch | `motorcycle` / `person` on the 18:27 crossing | on 20:44: only `potted plant` (30 boxes), raw-frame `umbrella`/`boat` 0.25-0.26 dropped; on 18:27 `d_020`: `motorcycle` 0.35, `person` 0.32, `potted plant` 0.32 (+ bench 0.31) |
+
+`nanodet_raw` is the same decoder/preprocessing as `nanodet` without
+`stretch_contrast`. `detectd.py` accepts `<kind>[:size][@min_conf]` specs and
+merges same-label boxes when IoU > 0.5 or the smaller box is >80% contained in
+the stronger one, which removes the nested lower-branch `potted plant` box.
+`nanodet_plus` support remains for optional experiments but is not in the
+deployed spec.
+
+Verification through the live HTTP API on the 29 frames from 20:44: every
+frame returns exactly `car` + `potted plant`, one box each (car 0.27-0.49,
+plant 0.30-0.43), for example `f_00` -> car 0.46 + potted plant 0.42,
+`f_40` -> potted plant 0.30 + car 0.27. On the 18:27 frames the same API
+returns `d_020` -> motorcycle 0.35 + person 0.32 + potted plant 0.32 + bench
+0.31, `d_021` -> car 0.36, `d_022` -> potted plant 0.32 + donut 0.31. No
+LightNVR class filter was added; the fixes are resolution/preprocessing,
+sub-0.25 confidence floors on two passes, and duplicate containment merge.
+
+Live cost: normal requests stay ~486-544 ms per detection with median 1.01 s
+between samples, SoC ~62 C; zero detection clips in the last 10 min and
+annotation-only mode stays active. Scope note: after ~23:45 a white metal
+fence was closed across the road; on that changed scene the three passes again
+label fence bars as `airplane`/`sink`/`bench`, which is outside the 20:44
+frames described here.

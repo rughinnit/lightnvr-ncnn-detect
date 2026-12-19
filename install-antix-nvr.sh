@@ -2,7 +2,7 @@
 # install-antix-nvr.sh - rebuild this NVR node on antiX (runit) from scratch
 #
 #   sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
-#        [--detect-model "nanodet:416,nanodet_plus:416"] \
+#        [--detect-model "nanodet:320@0.26,nanodet_raw:360,nanodet_raw:447@0.27"] \
 #        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102] \
 #        [--cam-mac 02:11:22:33:44:55]
 #
@@ -31,7 +31,7 @@ CAM_IP=""
 CAM_USER=""
 CAM_MAC=""
 LAN_ADDR=192.168.1.100/24
-DETECT_MODEL="nanodet:416,nanodet_plus:416"
+DETECT_MODEL="nanodet:320@0.26,nanodet_raw:360,nanodet_raw:447@0.27"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n== %s\n' "$*"; }
@@ -246,10 +246,12 @@ cat > /etc/sv/detectd/run <<EOF
 #!/bin/sh
 exec 2>&1
 cd $OBJ
-# Two NanoDet variants run side by side: nanodet_m at 416 catches the passing
-# motorcycle and its rider; nanodet-plus-m_416 holds the car, plant and person
-# detections at higher confidence. GOMP_SPINCOUNT=0 stops idle OpenMP threads
-# from busy-spinning on this two-core CPU when requests arrive back to back.
+# Three passes of the same NanoDet graph, no class filter:
+#   nanodet 320 (stretched night frame) -> car
+#   nanodet_raw 360 (raw night frame) -> potted plant
+#   nanodet_raw 447 (raw night frame) -> motorcycle / person on crossing events
+# The @ floors only cut sub-0.25 edge boxes from the 320 and 447 passes.
+# GOMP_SPINCOUNT=0 stops idle OpenMP threads from busy-spinning on two cores.
 export GOMP_SPINCOUNT=0
 export DETECTD_MODEL=$DETECT_MODEL
 exec chpst -u $NVR_USER /usr/bin/python3 detectd.py

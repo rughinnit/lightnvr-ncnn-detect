@@ -22,8 +22,8 @@ other:
 Environment:
     DETECTD_HOST    default 127.0.0.1
     DETECTD_PORT    default 9001
-    DETECTD_MODEL   comma-separated <kind>[:size] list, kinds: nanodet,
-                    nanodet_plus, yolo11; default yolo11
+    DETECTD_MODEL   comma-separated <kind>[:size][@min_conf] list, kinds:
+                    nanodet, nanodet_raw, nanodet_plus, yolo11; default yolo11
     DETECTD_PARAM   override param path when a single model is configured
     DETECTD_BIN     override bin path when a single model is configured
     DETECTD_SIZE    override target size for every configured model
@@ -55,6 +55,7 @@ WORKER = os.environ.get("DETECTD_WORKER", os.path.join(BASE_DIR, "nanodet_worker
 _DEFAULT_MODELS = {
     "yolo11": ("models/yolo11n.ncnn.param", "models/yolo11n.ncnn.bin", 640),
     "nanodet": ("models/nanodet_m.param", "models/nanodet_m.bin", 320),
+    "nanodet_raw": ("models/nanodet_m.param", "models/nanodet_m.bin", 360),
     "nanodet_plus": ("models/nanodet-plus-m_416.param", "models/nanodet-plus-m_416.bin", 416),
 }
 MODEL = _MODEL_ENV
@@ -62,16 +63,23 @@ _SIZE_OVERRIDE = os.environ.get("DETECTD_SIZE", "").strip()
 
 MODEL_SPECS: list[dict] = []
 for _token in [t.strip() for t in MODEL.split(",") if t.strip()]:
-    _kind, _, _size_part = _token.partition(":")
+    _kind, _, _rest = _token.partition(":")
     _kind = _kind.strip()
     if _kind not in _DEFAULT_MODELS:
         raise SystemExit(f"unknown DETECTD_MODEL={_kind!r}, expected one of {sorted(_DEFAULT_MODELS)}")
+    _size_part, _, _floor_part = _rest.partition("@")
     _param, _bin, _size = _DEFAULT_MODELS[_kind]
     if _size_part:
         try:
             _size = int(_size_part)
         except ValueError:
             raise SystemExit(f"bad model size in DETECTD_MODEL={_token!r}")
+    _min_conf = 0.0
+    if _floor_part:
+        try:
+            _min_conf = max(0.0, min(0.99, float(_floor_part)))
+        except ValueError:
+            raise SystemExit(f"bad model confidence floor in DETECTD_MODEL={_token!r}")
     if _SIZE_OVERRIDE:
         try:
             _size = int(_SIZE_OVERRIDE)
@@ -80,6 +88,7 @@ for _token in [t.strip() for t in MODEL.split(",") if t.strip()]:
     MODEL_SPECS.append({
         "kind": _kind,
         "size": _size,
+        "min_conf": _min_conf,
         "param": os.path.join(BASE_DIR, _param),
         "bin": os.path.join(BASE_DIR, _bin),
         "proc": None,
@@ -170,14 +179,29 @@ def _iou(a: dict, b: dict) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def _covered(a: dict, b: dict) -> float:
+    """Overlap relative to the smaller box: 1.0 when one is inside the other."""
+    x0 = max(a["x_min"], b["x_min"])
+    y0 = max(a["y_min"], b["y_min"])
+    x1 = min(a["x_max"], b["x_max"])
+    y1 = min(a["y_max"], b["y_max"])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    inter = (x1 - x0) * (y1 - y0)
+    smaller = min((a["x_max"] - a["x_min"]) * (a["y_max"] - a["y_min"]),
+                  (b["x_max"] - b["x_min"]) * (b["y_max"] - b["y_min"]))
+    return inter / smaller if smaller > 0 else 0.0
+
+
 def merge_detections(batches: list[list[dict]], iou_thr: float = 0.5) -> list[dict]:
-    """Merge per-model detections, dropping same-label boxes from another model
-    that cover the same object (keeps the higher-confidence one)."""
+    """Merge per-model detections, dropping same-label boxes that duplicate or
+    sit inside a higher-confidence box (keeps the stronger detection)."""
     flat = [d for batch in batches for d in batch]
     flat.sort(key=lambda d: float(d.get("confidence", 0.0)), reverse=True)
     kept: list[dict] = []
     for det in flat:
-        if any(k.get("label") == det.get("label") and _iou(k, det) > iou_thr for k in kept):
+        if any(k.get("label") == det.get("label") and
+               (_iou(k, det) > iou_thr or _covered(k, det) > 0.8) for k in kept):
             continue
         kept.append(det)
     return kept
@@ -185,11 +209,18 @@ def merge_detections(batches: list[list[dict]], iou_thr: float = 0.5) -> list[di
 
 def worker_infer(jpeg: bytes, threshold: float) -> dict:
     """Run every configured worker on one JPEG and merge the replies."""
-    payload = f"{threshold:.3f} ".encode() + base64.b64encode(jpeg) + b"\n"
+    encoded = base64.b64encode(jpeg)
     batches: list[list[dict]] = []
     nights: list[bool] = []
     errors: list[str] = []
     per_model: dict[str, int] = {}
+
+    def payload_for(spec: dict) -> bytes:
+        call_thr = max(threshold, float(spec.get("min_conf", 0.0)))
+        return f"{call_thr:.3f} ".encode() + encoded + b"\n"
+
+    def call_spec(spec: dict) -> dict:
+        return worker_call(spec, payload_for(spec))
 
     def collect(spec: dict, reply: dict) -> None:
         if "error" in reply:
@@ -200,11 +231,11 @@ def worker_infer(jpeg: bytes, threshold: float) -> dict:
         per_model[f"{spec['kind']}:{spec['size']}"] = len(dets)
 
     if len(MODEL_SPECS) == 1:
-        collect(MODEL_SPECS[0], worker_call(MODEL_SPECS[0], payload))
+        collect(MODEL_SPECS[0], call_spec(MODEL_SPECS[0]))
     else:
         # One worker per core: the models run side by side instead of serially.
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(MODEL_SPECS)) as pool:
-            futures = {pool.submit(worker_call, spec, payload): spec for spec in MODEL_SPECS}
+            futures = {pool.submit(call_spec, spec): spec for spec in MODEL_SPECS}
             for fut in concurrent.futures.as_completed(futures):
                 spec = futures[fut]
                 try:
