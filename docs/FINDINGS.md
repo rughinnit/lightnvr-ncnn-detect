@@ -318,7 +318,8 @@ The methodological lesson is the important one: the first accuracy table used
 yolo11n as the reference, and yolo11n produced exactly one detection in 100
 frames. Agreement with a model that sees nothing is not accuracy - nanodet's
 "false positives" were the car and the tree that the reference missed. Any
-comparison here needs labels, not an incumbent.
+comparison here needs labels, not an incumbent. Finding 23 revisits the model
+choice after a motorcycle crossing was missed at 0.25.
 
 ## 15. Detection is a sampler, not every frame
 
@@ -427,3 +428,91 @@ Fixed by building LightNVR 0.51.1 from source with `docs/patches/lightnvr-0.51.1
 start/end range) read into a heap array grown with `realloc` with no cap.
 Measured after install: a 31 s segment returned 81 of 81 rows covering +0 to
 +31 s; a 300 s window returned 592 of 592 rows (120 KB JSON).
+
+## 23. A 1.5 s motorcycle crossing: model comparison and two-model deployment
+
+Between 18:27:10 and 18:27:25 on 2026-12-19 the database held only four
+detections: `car` 0.28, `boat` 0.28, `boat` 0.28, `car` 0.25. No motorcycle or
+person was recorded. Re-extracting the two covering segments at 4 fps showed a
+motorbike with rider crossing right to left from 18:27:13.0 to about 14.5
+(camera OSD 21:45:37-39; the camera clock is 3 h 18 min ahead of the host).
+The bike is visible for roughly 1.5 s, heavily motion-blurred, lit by a blown
+headlight, and half-hidden by the tree on entry. At 1 Hz the sampler gets only
+one or two frames of such an event, so the model has to score the blurred
+entrance and middle frames above the 0.25 gate.
+
+Candidate models were scored on the 0.25 s frames `d_017`..`d_024`
+(18:27:13.00-14.75) at threshold 0.25. For the bike, the best label and score
+found on any of those frames:
+
+| Model (COCO) | bike label / score | person | car (foreground roof) | plant (tree) | verdict |
+| --- | --- | --- | --- | --- | --- |
+| nanodet_m 320 (old) | motorcycle 0.13 at 0.10 only | 0.19 at 0.10 only | not on event frames | 4/21 at 0.25 | missed the event |
+| nanodet_m 352 | none | 0.25 (13.75) | - | - | no bike |
+| nanodet_m 416 | **motorcycle 0.26** (14.00) | **0.29** (13.75) | 1/21 at 0.25 day | 0.29-0.36 (14.25-14.50) | catches event, weak car |
+| nanodet_m 448..640 | none at 0.25 | 0.26-0.31 (13.75) | - | - | no bike except at 416 |
+| yolo11n 640 (ncnn) | truck 0.14, car 0.13 | 0.22 (13.75) | - | - | no motorcycle |
+| yolo11n 960 (ncnn) | boat/car 0.09-0.11 | 0.33 (13.75) | - | - | no motorcycle |
+| yolo11n 640/960 (PyTorch) | truck 0.15 | 0.23 / 0.36 | - | - | no motorcycle |
+| yolo11s 640/960 (PyTorch) | car 0.25 (14.25) | 0.27 | - | - | no motorcycle |
+| yolo11m 640 (PyTorch) | truck 0.19 | 0.28 | - | - | no motorcycle |
+| yolov8n / yolov8s (PyTorch) | truck 0.29 | 0.11 / 0.19 | - | - | no motorcycle |
+| yolo26n / yolo26s (PyTorch, ncnn) | car 0.18-0.19 | 0.20 | - | - | no motorcycle, int8 collapses |
+| nanodet-plus-m-1.5x_416 | car 0.32 (14.50) | none | 0.25-0.32 | 0.13-0.22 | no bike/person; rejected |
+| nanodet-plus-m_416 (official) | truck 0.29, boat 0.35 | **0.39** (13.75) | **0.27-0.31**, 5/5 day | **0.26-0.29** | strong car/plant/person, labels bike truck |
+
+Only `nanodet_m` at 416 emits `motorcycle` at the 0.25 gate, and only
+`nanodet-plus-m_416` (upstream NanoDet-Plus-m, 416, COCO mAP 30.4) reliably
+emits the foreground `car` (0.34-0.42 on four daytime frames where
+`nanodet_m` at 416 found 0/5 at 0.25 and 1/21 across the evening set) and
+`potted plant`. Neither alone has all four labels, so `detectd.py` now runs
+both models per request (`DETECTD_MODEL=nanodet:416,nanodet_plus:416`), one
+OpenMP thread each in parallel, and merges same-label boxes above IoU 0.5
+(higher confidence wins). The worker gained a `nanodet_plus` decoder for the
+official combined-head graph: input `data`, output `output` of shape
+112 x anchors (80 sigmoided class scores + 4 x 8 DFL bins), strides
+8/16/32/64. `fetch-models.sh` downloads the upstream
+`nanodet-plus-m_416_ncnn.zip` and verifies zip and extracted sha256.
+
+Merged detections at 0.25 across the 18:27 event frames (host worker, `d_017`
+.. `d_024`):
+
+| local time | merged detections >= 0.25 |
+| --- | --- |
+| 13.00 | car 0.27 (foreground), boat 0.26 |
+| 13.25 | potted plant 0.27 (tree), boat 0.31-0.33 |
+| 13.50 | car 0.31 (foreground), boat 0.26 |
+| 13.75 | person 0.39, 0.34, 0.29, 0.26; car 0.29, 0.28, 0.27 |
+| 14.00 | motorcycle 0.26, car 0.30 (foreground), boat 0.35 |
+| 14.25 | potted plant 0.29, truck 0.29, 0.25 (bike), boat 0.34, car 0.26 |
+| 14.50 | potted plant 0.36, car 0.28, 0.28 (foreground), boat 0.40, 0.30 |
+
+The live HTTP API on the extracted frames returned the same labels:
+`d_020` -> person 0.39/0.34/0.29/0.26 + car 0.29/0.28/0.27; `d_021` ->
+motorcycle 0.26 + car 0.30 + boat 0.35; `d_022` -> truck 0.29 + potted plant
+0.29; `d_023` -> potted plant 0.36 + car 0.28/0.28. So all four labels
+(motorcycle, person, car, potted plant) are emitted above 0.25 in the window,
+and the foreground car is detected on 6 of the 7 crossing frames.
+
+Live cost after deploying: ~510 ms per request (0.50-0.56 s in the detectd
+log), median cadence 1.0 s. The periodic ~2 s gap every ~35 samples in the
+sampler log predates this change: 13 of 535 intervals were above 1.5 s with
+the single 320 model (13:10-13:19) against 6 of 235 with the pair
+(13:24-13:28). Load is ~1.2 and SoC 55-62 C (was 150 ms per request, load ~0.5
+and 55 C with the single model). The detection stream thread is blocked for
+the inference time each second; continuous 30 s recording is unaffected and
+the annotation-only mode stays active (zero `detection_*.mp4` clips written).
+
+## 24. OpenMP spin-wait burns 4-5x CPU on back-to-back requests
+
+While benchmarking the pair on the Core 2 Duo, the same `nanodet_worker`
+binary took 150-180 ms per request when spawned alone but 0.9-1.0 s CPU per
+request (measured from `/proc/<pid>/stat` utime+stime) in a tight request loop,
+with load climbing to 3+. The difference was libgomp's idle thread spinning:
+after a parallel region the worker threads spin waiting for the next one, and
+with a second process running on the two cores they steal time from the main
+thread. `GOMP_SPINCOUNT=0` (or `OMP_WAIT_POLICY=PASSIVE`) in the worker's
+environment brought every request to 0.18-0.21 CPU-s and ~200 ms wall even
+back to back; the live detectd latency stayed at 500-560 ms for the pair.
+`/etc/sv/detectd/run` exports `GOMP_SPINCOUNT=0` and the installer does the
+same.

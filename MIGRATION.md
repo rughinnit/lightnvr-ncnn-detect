@@ -214,14 +214,41 @@ The worker must apply the threshold, which it does.
 | --- | --- |
 | Path | `/home/axioo/objdet` |
 | Worker | `nanodet_worker` (ncnn, SSE2-only build) |
-| Model | **nanodet_m at 320** (`DETECTD_MODEL=nanodet`), fp32 |
+| Models | **nanodet_m at 416 + nanodet-plus-m_416 at 416** (`DETECTD_MODEL=nanodet:416,nanodet_plus:416`), fp32 |
 | API | `detectd.py` on 127.0.0.1:9001, light-object-detect contract |
-| Threads | `DETECTD_THREADS=2` |
-| Measured | **175 ms** per frame at 320 (was ~650 ms with yolo11n at 640) |
+| Threads | one OpenMP thread per worker, run concurrently by `detectd.py` |
+| Measured | **~510 ms** per request live, 1.0 s cadence kept (was 150 ms with one model) |
 
-The model choice is measured, not inherited. This camera is ceiling-mounted
-looking down at a white car roof and a large tree, which is far outside COCO's
-viewpoint. At threshold 0.30 over 30 frames of the live scene:
+`detectd.py` accepts a comma-separated list of `<kind>[:size]` specs and merges
+the workers' same-label overlapping boxes (IoU > 0.5, higher confidence wins).
+`nanodet_worker` supports the old separate-head `nanodet` graphs, the combined
+`nanodet_plus` head (input `data`, output `output` of shape 112 x anchors,
+strides 8/16/32/64) and `yolo11`.
+
+The pair is deliberate. On 2026-12-19 at 18:27:13-14 a motorcycle with rider
+crossed right to left in about 1.5 s and was not detected: the 1 Hz sampler
+only caught the blurred entrance frames, and `nanodet_m` at 320 scored the
+bike as `motorcycle` 0.13 / `person` 0.19, below the 0.25 gate. At 416
+`nanodet_m` reaches `motorcycle` 0.26 and `person` 0.29, but it misses the
+foreground car on daytime frames (1/21 at 0.25). Upstream
+`nanodet-plus-m_416` (NanoDet-Plus-m, 416, COCO mAP 30.4) detects the car
+(0.27-0.31 foreground roof, 5/5 daytime frames at 0.34-0.42), the tree as
+`potted plant` (0.26-0.36) and the rider as `person` (0.39), but labels the
+bike `truck`/`boat`. Running both and merging covers all four labels at the
+0.25 threshold: person 0.39, motorcycle 0.26, car 0.29-0.31, potted plant
+0.26-0.36 across the 18:27:13.0-14.5 frames. Eleven other model/size
+combinations (yolo11n/s/m, yolov8n/s, yolo26n/s, nanodet-plus-m-1.5x_416)
+were evaluated on the same frames and none emitted `motorcycle` at 0.25; see
+finding 23 for the table.
+
+`GOMP_SPINCOUNT=0` is set in `/etc/sv/detectd/run`. With the default libgomp
+spin count, back-to-back requests on the two-core T6400 spent 0.9-1.0 CPU-s
+per NanoDet-m 320 frame instead of 0.2 CPU-s as idle OpenMP threads spun
+against the worker; passive wait cut it back to 0.2 s. Live temperature stays
+around 55-62 C at load ~1.2 with the pair running.
+
+Earlier single-model comparison from the initial bring-up (threshold 0.30;
+superseded by finding 23 for model choice):
 
 | Model | car | plant (tree) |
 | --- | --- | --- |
@@ -229,10 +256,8 @@ viewpoint. At threshold 0.30 over 30 frames of the live scene:
 | nanodet_m 320 | 25/30 | 7/30 |
 | nanodet_m 320 at 0.25 | 28/30 | 22/30 |
 
-nanodet is also 3.5x cheaper, so accuracy and cost move the same way here.
-`detection_object_filter` is `none`. Filtering to `car, potted plant` removes
-the wall's `bench` false positives, at the cost of suppressing every other
-class.
+`detection_object_filter` is `none`. Filtering would hide the newly detected
+classes, so the model outputs pass through unfiltered.
 
 Build note: `use_packing_layout = false` in `nanodet_worker.cpp`. ncnn's packed
 layout is 5-8% slower on SSE2 (955.7 vs 886.2 ms at 640x640), because the graph

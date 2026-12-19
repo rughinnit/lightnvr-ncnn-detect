@@ -5,7 +5,7 @@
 // Coordinates are normalized 0-1, confidence 0-1, matching the
 // light-object-detect wire format used by LightNVR's api detection engine.
 //
-// usage: nanodet_worker <param> <bin> <threads> [nanodet|yolo11]
+// usage: nanodet_worker <param> <bin> <threads> [nanodet|yolo11|nanodet_plus] [size]
 //
 // Both models are COCO 80 classes. nanodet runs at 320, yolo11 at 640; both
 // letterbox the frame and report boxes in normalized source-frame coordinates.
@@ -293,6 +293,75 @@ static void yolo11_proposals(const ncnn::Mat& pred, int stride, int in_w, int in
     }
 }
 
+// ------------------------------------------------------------ nanodet-plus
+// Official combined-head export (nanodet-plus-m_416): input "data", output
+// "output" of shape (112, anchors). Each row is 80 sigmoided class scores
+// followed by 4 sides x 8 DFL bins, across strides 8/16/32/64.
+static void nanodet_plus_proposals(const ncnn::Mat& feats, int in_w, int in_h,
+                                   float prob_threshold, std::vector<Object>& objects)
+{
+    const int num_class = 80;
+    const int reg_max_1 = 8;
+    const int row_len = num_class + reg_max_1 * 4;
+    if (feats.w != row_len || feats.h <= 0) return;
+
+    const int anchors = feats.h;
+    const int strides[4] = {8, 16, 32, 64};
+    int idx = 0;
+    for (int si = 0; si < 4 && idx < anchors; si++)
+    {
+        const int stride = strides[si];
+        const int grid_w = (in_w + stride - 1) / stride;
+        const int grid_h = (in_h + stride - 1) / stride;
+        for (int gy = 0; gy < grid_h && idx < anchors; gy++)
+        {
+            for (int gx = 0; gx < grid_w && idx < anchors; gx++, idx++)
+            {
+                const float* row = feats.row(idx);
+
+                int label = -1;
+                float score = -FLT_MAX;
+                for (int k = 0; k < num_class; k++)
+                {
+                    if (row[k] > score)
+                    {
+                        label = k;
+                        score = row[k];
+                    }
+                }
+
+                if (score >= prob_threshold)
+                {
+                    ncnn::Mat bbox_pred(reg_max_1, 4, (void*)(row + num_class));
+                    softmax_inplace(bbox_pred);
+
+                    float pred_ltrb[4];
+                    for (int k = 0; k < 4; k++)
+                    {
+                        float dis = 0.f;
+                        const float* brow = bbox_pred.row(k);
+                        for (int l = 0; l < reg_max_1; l++)
+                            dis += l * brow[l];
+                        pred_ltrb[k] = dis * stride;
+                    }
+
+                    const float pb_cx = (gx + 0.5f) * stride;
+                    const float pb_cy = (gy + 0.5f) * stride;
+
+                    Object obj;
+                    obj.x = pb_cx - pred_ltrb[0];
+                    obj.y = pb_cy - pred_ltrb[1];
+                    obj.w = pred_ltrb[0] + pred_ltrb[2];
+                    obj.h = pred_ltrb[1] + pred_ltrb[3];
+                    obj.label = label;
+                    obj.prob = score;
+                    objects.push_back(obj);
+                }
+            }
+        }
+    }
+}
+
 static const char b64chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 static bool base64_decode(const std::string& in, std::vector<unsigned char>& out)
@@ -329,8 +398,10 @@ int main(int argc, char** argv)
     int num_threads = argc > 3 ? atoi(argv[3]) : 2;
     const std::string model = argc > 4 ? argv[4] : "nanodet";
     const bool is_yolo11 = (model == "yolo11");
+    const bool is_nanodet_plus = (model == "nanodet_plus");
 
-    const int target_size = argc > 5 ? atoi(argv[5]) : (is_yolo11 ? 640 : 320);
+    const int target_size = argc > 5 ? atoi(argv[5])
+                                     : (is_yolo11 ? 640 : (is_nanodet_plus ? 416 : 320));
     const float nms_threshold = is_yolo11 ? 0.45f : 0.5f;
     const int max_stride = 32;
 
@@ -461,6 +532,14 @@ int main(int argc, char** argv)
                                  prob_threshold, proposals);
                 offset += grid;
             }
+        }
+        else if (is_nanodet_plus)
+        {
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("data", in_pad);
+            ncnn::Mat out;
+            ex.extract("output", out);
+            nanodet_plus_proposals(out, in_pad.w, in_pad.h, prob_threshold, proposals);
         }
         else
         {

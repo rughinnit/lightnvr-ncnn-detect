@@ -21,6 +21,9 @@ Everything below was measured on the target machine, not estimated.
 | nanodet_m.bin | sha256 `8d7f846cfc340a3ef66389f174a66819709f7182b9d35788ee1506679caac65e` |
 | yolo11n.ncnn.param | sha256 `3e928cc8b0718835af46d04c01266705c8a430159d0e48739549a873e7294ec1` |
 | yolo11n.ncnn.bin | sha256 `2e1b06fa4210739a71d0bf3132e2f6560e46281e8e071292f2857b3bda726285` |
+| nanodet-plus-m_416.param | sha256 `d79e18ecd8595081bb29fdf0c790a47fcea96fbf58598350569a92e71e915b72` |
+| nanodet-plus-m_416.bin | sha256 `f7555ca6cb9650ee41e2f0a53fdf46b6e187a2a09792208d8c3eec033b6ac615` |
+| nanodet-plus-m_416_ncnn.zip | sha256 `16696bb22b77f04d2e098ec1c2ac079d10e7ea94e2c1e0228934345a1bc429e1` |
 | bus.jpg | sha256 `c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63` |
 | LightNVR | 0.41.11, commit `1bc18d82` |
 | V380Decoder | PyanSofyan/V380Decoder release `linux-x64` |

@@ -2,14 +2,14 @@
 # install-antix-nvr.sh - rebuild this NVR node on antiX (runit) from scratch
 #
 #   sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
-#        [--detect-model nanodet|yolo11] \
+#        [--detect-model "nanodet:416,nanodet_plus:416"] \
 #        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102] \
 #        [--cam-mac 02:11:22:33:44:55]
 #
 # Installs, in order: toolchain, ffmpeg, LightNVR (.deb), the detection stack
-# (ncnn SSE2 + YOLO11n), the camera interface, the runit services, the
-# multicast route, the loopback port guard and hidepid. Idempotent: safe to
-# re-run.
+# (ncnn SSE2 + NanoDet/NanoDet-Plus/YOLO11n), the camera interface, the runit
+# services, the multicast route, the loopback port guard and hidepid. Idempotent:
+# safe to re-run.
 #
 # The camera arguments are optional; without them the decoder service is staged
 # with placeholders and not enabled.
@@ -31,7 +31,7 @@ CAM_IP=""
 CAM_USER=""
 CAM_MAC=""
 LAN_ADDR=192.168.1.100/24
-DETECT_MODEL=nanodet
+DETECT_MODEL="nanodet:416,nanodet_plus:416"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n== %s\n' "$*"; }
@@ -246,9 +246,11 @@ cat > /etc/sv/detectd/run <<EOF
 #!/bin/sh
 exec 2>&1
 cd $OBJ
-# Which detector to serve. nanodet_m at 320 is what this node runs: it finds
-# the car in a top-down view where yolo11n does not, and costs ~175 ms against
-# ~650 ms. Override with --detect-model yolo11 if that changes.
+# Two NanoDet variants run side by side: nanodet_m at 416 catches the passing
+# motorcycle and its rider; nanodet-plus-m_416 holds the car, plant and person
+# detections at higher confidence. GOMP_SPINCOUNT=0 stops idle OpenMP threads
+# from busy-spinning on this two-core CPU when requests arrive back to back.
+export GOMP_SPINCOUNT=0
 export DETECTD_MODEL=$DETECT_MODEL
 exec chpst -u $NVR_USER /usr/bin/python3 detectd.py
 EOF

@@ -20,9 +20,9 @@ NanoDet-m, and needs no Python packages at runtime.
 | Path | Purpose |
 | --- | --- |
 | `build.sh` | clones ncnn at the pinned commit, builds it SSE2-only, compiles the worker and the benchmark |
-| `fetch-models.sh` | downloads the models and test image, verifies sha256 |
-| `nanodet_worker.cpp` | persistent worker: one JPEG per stdin line, one JSON line out (letterbox, DFL decode, NMS) |
-| `detectd.py` | HTTP service on 127.0.0.1:9001: multipart parsing, class filter, worker supervision |
+| `fetch-models.sh` | downloads the models (NanoDet-m, NanoDet-Plus-m-416, YOLO11n) and test image, verifies sha256 |
+| `nanodet_worker.cpp` | persistent worker: one JPEG per stdin line, one JSON line out (letterbox, DFL decode, NMS); supports `nanodet`, `nanodet_plus` and `yolo11` graphs |
+| `detectd.py` | HTTP service on 127.0.0.1:9001: multipart parsing, class filter, worker supervision, multi-model merge |
 | `bench_det.cpp` | forward-pass timing harness |
 | `detectd.service` | systemd unit |
 | `apply-nvr-hardening.sh` | one-shot: retention cap, loopback-only ports, YOLO11n switch, hidepid |
@@ -35,8 +35,17 @@ NanoDet-m, and needs no Python packages at runtime.
 ./build.sh
 ./fetch-models.sh
 python3 detectd.py          # YOLO11n at 640 (default)
-DETECTD_MODEL=nanodet python3 detectd.py   # NanoDet-m at 320, ~6x faster
+DETECTD_MODEL=nanodet:416,nanodet_plus:416 python3 detectd.py
 ```
+
+`DETECTD_MODEL` takes one model or a comma-separated list of `<kind>[:size]`
+specs (`nanodet`, `nanodet_plus`, `yolo11`). With several models each gets one
+OpenMP thread and they run concurrently; their same-label overlapping boxes are
+merged before the response. The deployed node runs
+`nanodet:416,nanodet_plus:416`: NanoDet-m at 416 is the only tested model that
+finds the passing motorcycle and rider in this top-down view, while
+NanoDet-Plus-m-416 holds the car and plant detections at higher confidence
+(docs/FINDINGS.md #23).
 
 ```sh
 curl -s http://127.0.0.1:9001/health
@@ -101,6 +110,7 @@ are also accepted (`{"data": "..."}`), and `GET /health` returns
 | --- | --- | --- |
 | FastestDet | 352 | 16.8 |
 | NanoDet-m | 320 | 6.9 |
+| NanoDet-Plus-m-416 + NanoDet-m 416 (deployed pair) | 416 | 2.0 live (510 ms per request) |
 | YOLO11n | 320 | 4.6 |
 | YOLO11n | 640 | 1.0 (1.04 s end to end through detectd) |
 | MobileNet-SSD int8 | 300 | 4.8 |
