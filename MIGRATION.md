@@ -214,44 +214,36 @@ The worker must apply the threshold, which it does.
 | --- | --- |
 | Path | `/home/axioo/objdet` |
 | Worker | `nanodet_worker` (ncnn, SSE2-only build) |
-| Models | **three passes of nanodet_m**: `nanodet:320@0.26,nanodet_raw:360,nanodet_raw:447@0.27`, fp32 |
+| Model | **yolo11_cam** - fine-tuned YOLO11n, 4 classes (`car`, `potted plant`, `motorcycle`, `person`), ncnn export at 416x256 (`DETECTD_MODEL=yolo11_cam:416`) |
 | API | `detectd.py` on 127.0.0.1:9001, light-object-detect contract |
-| Threads | one OpenMP thread per worker, run concurrently by `detectd.py` |
-| Measured | **~510 ms** per request live, median 1.01 s cadence kept |
+| Threads | one worker, 2 OpenMP threads (`DETECTD_THREADS` default for a single model) |
+| Measured | **~350 ms** per request live (range 345-366 ms), median 1.0 s cadence kept |
 
-`detectd.py` accepts a comma-separated list of `<kind>[:size][@min_conf]` specs
-and merges same-label boxes that overlap (IoU > 0.5) or nest inside a stronger
-box (overlap / smaller area > 0.8). `nanodet_worker` supports `nanodet`,
-`nanodet_raw` (same separate-head graph without the automatic low-light contrast
-stretch), the combined `nanodet_plus` head (input `data`, output `output` of
-shape 112 x anchors, strides 8/16/32/64) and `yolo11`.
+The fine-tuned model replaces the three-pass NanoDet tuning (findings 23-25).
+Training summary (finding 26): 314 labeled frames from this camera's recordings
+(day, night, rain, gate open/closed, people, passing motorcycles; 257 train /
+56 val), labels bootstrapped with pretrained teachers and reviewed, 140 epochs
+YOLO11n on a Colab T4, flips disabled for the fixed view. Validation mAP50
+0.867, mAP50-95 0.661. On the held-out 20:44 frames all 29 return exactly
+`car` + `potted plant`; the 18:27 crossing returns `motorcycle` 0.86-0.91 with
+`car`/`potted plant` (and `person` up to 0.57); the six fence frames return
+only `car` + `potted plant`. The 4-class ncnn weights are published on the
+Hugging Face Hub (`rughinnit/axioo-nvr-yolo11n-camera`, weights only, no
+frames) and fetched with sha256 by `fetch-models.sh`.
 
-The three passes exist for two scenes on this fixed camera, with no class filter:
+`detectd.py` still accepts a comma-separated list of `<kind>[:size][@min_conf]`
+specs; `nanodet_worker` also keeps the `nanodet`, `nanodet_raw`, `nanodet_plus`
+and `yolo11` decoders for fallback experiments. `yolo11_cam` decodes the
+exported graph whose `out0` is `(anchors, 8)` in letterboxed pixels: `cx, cy,
+w, h` plus 4 class scores; the worker applies class-agnostic NMS at 0.45.
+`detection_object_filter` is `none`; the model itself only has those four
+classes.
 
-- Earlier incident: on 2026-12-19 at 18:27:13-14 a motorcycle with rider crossed
-  right to left in about 1.5 s and was missed at 0.25 by `nanodet_m` 320
-  (`motorcycle` 0.13, `person` 0.19 on the blurred entrance frame). At 447 on
-  the raw frame the same graph reaches `motorcycle` 0.35 and `person` 0.32 at
-  13.75, plus `potted plant` 0.32.
-- Later report: at 20:44 the road was empty (only the parked car roof bottom-left
-  and the tree right; a motion scan of 20:43:47-20:45:19 found no moving object),
-  yet the 416 pair wrote ~205 rows in 60 s, mostly `boat` (110) and `truck` (54).
-  Three passes fix that: `nanodet` 320 on the stretched night frame gives only
-  `car` on 29/29 frames (the one edge `boat` 0.255 at 0.26 floor disappears),
-  `nanodet_raw` 360 gives only `potted plant` on 29/29 frames, and
-  `nanodet_raw` 447 at the 0.27 floor keeps the passing `motorcycle`/`person`
-  while its raw-frame wall boxes (`umbrella`/`boat` 0.25-0.26) drop. After
-  merging, all 29 frames from 20:44 return exactly `car` + `potted plant`
-  (one of each) through the live API.
-
-`GOMP_SPINCOUNT=0` is set in `/etc/sv/detectd/run`. With the default libgomp
-spin count, back-to-back requests on the two-core T6400 spent 0.9-1.0 CPU-s
-per NanoDet-m 320 frame instead of 0.2 CPU-s as idle OpenMP threads spun
-against the worker; passive wait cut it back to 0.2 s. Live temperature stays
-around 60-62 C with the three passes running.
+`GOMP_SPINCOUNT=0` is set in `/etc/sv/detectd/run`; without it idle libgomp
+threads spun against the worker on the two-core T6400 (finding 24).
 
 Earlier single-model comparison from the initial bring-up (threshold 0.30;
-superseded by findings 23-25 for model choice):
+superseded by the fine-tuned camera model):
 
 | Model | car | plant (tree) |
 | --- | --- | --- |
@@ -259,8 +251,7 @@ superseded by findings 23-25 for model choice):
 | nanodet_m 320 | 25/30 | 7/30 |
 | nanodet_m 320 at 0.25 | 28/30 | 22/30 |
 
-`detection_object_filter` is `none`. Filtering would hide the newly detected
-classes, so the model outputs pass through unfiltered.
+`detection_object_filter` is `none`; no runtime class filter is applied.
 
 Build note: `use_packing_layout = false` in `nanodet_worker.cpp`. ncnn's packed
 layout is 5-8% slower on SSE2 (955.7 vs 886.2 ms at 640x640), because the graph

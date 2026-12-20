@@ -2,7 +2,7 @@
 # install-antix-nvr.sh - rebuild this NVR node on antiX (runit) from scratch
 #
 #   sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
-#        [--detect-model "nanodet:320@0.26,nanodet_raw:360,nanodet_raw:447@0.27"] \
+#        [--detect-model "yolo11_cam:416"] \
 #        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102] \
 #        [--cam-mac 02:11:22:33:44:55]
 #
@@ -31,7 +31,7 @@ CAM_IP=""
 CAM_USER=""
 CAM_MAC=""
 LAN_ADDR=192.168.1.100/24
-DETECT_MODEL="nanodet:320@0.26,nanodet_raw:360,nanodet_raw:447@0.27"
+DETECT_MODEL="yolo11_cam:416"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n== %s\n' "$*"; }
@@ -246,11 +246,8 @@ cat > /etc/sv/detectd/run <<EOF
 #!/bin/sh
 exec 2>&1
 cd $OBJ
-# Three passes of the same NanoDet graph, no class filter:
-#   nanodet 320 (stretched night frame) -> car
-#   nanodet_raw 360 (raw night frame) -> potted plant
-#   nanodet_raw 447 (raw night frame) -> motorcycle / person on crossing events
-# The @ floors only cut sub-0.25 edge boxes from the 320 and 447 passes.
+# Fine-tuned 4-class (car, potted plant, motorcycle, person) YOLO11n for this
+# camera, exported to ncnn at 416x256. No class filter is applied.
 # GOMP_SPINCOUNT=0 stops idle OpenMP threads from busy-spinning on two cores.
 export GOMP_SPINCOUNT=0
 export DETECTD_MODEL=$DETECT_MODEL

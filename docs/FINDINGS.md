@@ -562,3 +562,56 @@ annotation-only mode stays active. Scope note: after ~23:45 a white metal
 fence was closed across the road; on that changed scene the three passes again
 label fence bars as `airplane`/`sink`/`bench`, which is outside the 20:44
 frames described here.
+
+## 26. Fine-tuned 4-class YOLO11n replaces the scene-tuned NanoDet passes
+
+After the 20:44 and closed-fence findings the camera node was switched to a
+small model fine-tuned on this camera's own frames, so the output classes are
+only the four the scene needs: `car`, `potted plant`, `motorcycle`, `person`.
+No runtime class filter is configured; the model head itself has 4 classes.
+
+Dataset (314 frames, extracted from recordings 2026-12-12..20):
+- 98 static frames at 3 h intervals plus targeted dusk/storm/night and the
+  fence period (gate open and closed),
+- 143 frames around 11 daytime motorcycle events (5 fps, -1.2..+1.2 s),
+- 41 frames around daytime people (yard, fence open/closed),
+- 32 dense frames from the 2026-12-19 18:27 night crossing (15 fps).
+Labels were bootstrapped with pretrained teachers and spot-checked in preview
+sheets: RT-DETR-l at 480 for car/person/motorcycle (non-foreground `car`
+hypotheses on the night crossing were relabelled `motorcycle`, at most one bike
+and one rider per event frame; one ambiguous frame skipped), host `nanodet_raw`
+360/447 for the whole-tree `potted plant` box, and a geometry check for the
+foreground car (the car is absent in some frames, so no fixed template box was
+used). Split 257 train / 56 val; the 18:27 peak (`ev_14..21`), two daytime moto
+events, 7 person frames and 12% of static frames were held out. Raw frames
+were not published; only the weights are on the Hugging Face Hub
+(`rughinnit/axioo-nvr-yolo11n-camera`, sha256 in `MANIFEST.md`).
+
+Training: Ultralytics YOLO11n from `yolo11n.pt` on a Colab Tesla T4, 416 px,
+150 epochs (patience 45, stopped at 140), batch 16, flips disabled for the fixed
+view, mosaic/scale/HSV kept. Best validation mAP50 **0.867**, mAP50-95
+**0.661**. Exported to ncnn at 416x256; the export includes the decode graph:
+`out0` is `(anchors, 8)` = cx, cy, w, h, score0..3 in letterboxed pixels, with
+host-side NMS. `nanodet_worker` gained the `yolo11_cam` decoder for that layout;
+`detectd.py` runs one worker with 2 OpenMP threads.
+
+Measured on the target box and held-out frames:
+- 20:44 frames (29): every frame returns exactly `car` + `potted plant`, one
+  box each (car ~0.97, plant 0.81-0.91 through the model; host worker eval
+  showed the same label sets).
+- 18:27 event: `d_018` -> car 0.97, motorcycle 0.91, plant 0.85, person 0.57;
+  `d_019` -> car 0.97, plant 0.88, motorcycle 0.86; `d_020` -> car 0.96,
+  motorcycle 0.87, plant 0.81; `d_021` -> car 0.96, motorcycle 0.86, plant
+  0.71, person 0.38; `d_022` -> person 0.92, car 0.89, plant 0.85. On all 32
+  dense event frames the worker found motorcycle 16 and person 5.
+- Fence frames (6): only car + potted plant. Full static folder (98): car 48,
+  potted plant 94, person 2 (both real people frames; no motorcycle); person
+  folder 41 frames: person 31, car 41, plant 41; moto folder 143: motorcycle
+  115, person 114, plant 130, car 52 (vs 116/133 labels).
+- Live cost: ~350 ms per request (345-366 ms in the log) with 1.0 s cadence,
+  down from ~510 ms for the three NanoDet passes. After the parked car left
+  the yard the live frame correctly reports only `potted plant`. SoC was
+  about 67 C in warm daytime sun.
+
+The old three-pass NanoDet setup remains in `detectd.py` as a fallback option;
+the deployed service uses `DETECTD_MODEL=yolo11_cam:416`.

@@ -5,7 +5,7 @@
 // Coordinates are normalized 0-1, confidence 0-1, matching the
 // light-object-detect wire format used by LightNVR's api detection engine.
 //
-// usage: nanodet_worker <param> <bin> <threads> [nanodet|nanodet_raw|nanodet_plus|yolo11] [size]
+// usage: nanodet_worker <param> <bin> <threads> [nanodet|nanodet_raw|nanodet_plus|yolo11|yolo11_cam] [size]
 //
 // Both models are COCO 80 classes. nanodet runs at 320, yolo11 at 640; both
 // letterbox the frame and report boxes in normalized source-frame coordinates.
@@ -41,6 +41,8 @@ static const char* class_names[] = {
     "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
     "hair drier", "toothbrush"
 };
+static const char* cam_class_names[] = {"car", "potted plant", "motorcycle", "person"};
+static const int num_cam_class_names = 4;
 static const int num_class_names = (int)(sizeof(class_names) / sizeof(class_names[0]));
 
 static inline float sigmoid(float x)
@@ -362,6 +364,41 @@ static void nanodet_plus_proposals(const ncnn::Mat& feats, int in_w, int in_h,
     }
 }
 
+// ------------------------------------------------------------ yolo11_cam
+// Fine-tuned 4-class YOLO11n camera model exported to ncnn with the decode
+// graph included (no NMS): out0 is dims=2 w=anchors h=4+classes, rows are
+// cx, cy, w, h, score0..score3 in letterboxed input pixels.
+static void yolo11_cam_proposals(const ncnn::Mat& out, float prob_threshold,
+                                 std::vector<Object>& objects)
+{
+    if (out.dims != 2 || out.h < 5 || out.w <= 0) return;
+    const int num_class = out.h - 4;
+    const int anchors = out.w;
+    const float* rcx = out.row(0);
+    const float* rcy = out.row(1);
+    const float* rw  = out.row(2);
+    const float* rh  = out.row(3);
+    for (int i = 0; i < anchors; i++)
+    {
+        int label = -1;
+        float score = -FLT_MAX;
+        for (int k = 0; k < num_class; k++)
+        {
+            const float s = out.row(4 + k)[i];
+            if (s > score) { score = s; label = k; }
+        }
+        if (score < prob_threshold) continue;
+        Object obj;
+        obj.x = rcx[i] - rw[i] * 0.5f;
+        obj.y = rcy[i] - rh[i] * 0.5f;
+        obj.w = rw[i];
+        obj.h = rh[i];
+        obj.label = label;
+        obj.prob = score;
+        objects.push_back(obj);
+    }
+}
+
 static const char b64chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 static bool base64_decode(const std::string& in, std::vector<unsigned char>& out)
@@ -398,13 +435,16 @@ int main(int argc, char** argv)
     int num_threads = argc > 3 ? atoi(argv[3]) : 2;
     const std::string model = argc > 4 ? argv[4] : "nanodet";
     const bool is_yolo11 = (model == "yolo11");
+    const bool is_yolo11_cam = (model == "yolo11_cam");
+    const bool is_yolo11_any = (is_yolo11 || is_yolo11_cam);
     const bool is_nanodet_plus = (model == "nanodet_plus");
     const bool is_nanodet_raw = (model == "nanodet_raw");
 
     const int target_size = argc > 5 ? atoi(argv[5])
                                      : (is_yolo11 ? 640
-                                        : (is_nanodet_plus ? 416 : (is_nanodet_raw ? 360 : 320)));
-    const float nms_threshold = is_yolo11 ? 0.45f : 0.5f;
+                                        : (is_yolo11_cam ? 416
+                                           : (is_nanodet_plus ? 416 : (is_nanodet_raw ? 360 : 320))));
+    const float nms_threshold = is_yolo11_any ? 0.45f : 0.5f;
     const int max_stride = 32;
 
     ncnn::Net net;
@@ -496,17 +536,17 @@ int main(int argc, char** argv)
         int hpad = (h + max_stride - 1) / max_stride * max_stride - h;
 
         ncnn::Mat in;
-        if (is_yolo11)
+        if (is_yolo11_any)
             in = ncnn::Mat::from_pixels_resize(bgr.data, ncnn::Mat::PIXEL_BGR2RGB, width, height, w, h);
         else
             in = ncnn::Mat::from_pixels_resize(bgr.data, ncnn::Mat::PIXEL_BGR, width, height, w, h);
 
-        const float pad_value = is_yolo11 ? 114.f : 0.f;
+        const float pad_value = is_yolo11_any ? 114.f : 0.f;
         ncnn::Mat in_pad;
         ncnn::copy_make_border(in, in_pad, hpad / 2, hpad - hpad / 2, wpad / 2, wpad - wpad / 2,
                                ncnn::BORDER_CONSTANT, pad_value);
 
-        if (is_yolo11)
+        if (is_yolo11_any)
         {
             const float norm_vals[3] = {1 / 255.f, 1 / 255.f, 1 / 255.f};
             in_pad.substract_mean_normalize(0, norm_vals);
@@ -520,22 +560,29 @@ int main(int argc, char** argv)
 
         std::vector<Object> proposals;
 
-        if (is_yolo11)
+        if (is_yolo11_any)
         {
             ncnn::Extractor ex = net.create_extractor();
             ex.input("in0", in_pad);
             ncnn::Mat out;
             ex.extract("out0", out);
 
-            int offset = 0;
-            const int strides[3] = {8, 16, 32};
-            for (int s = 0; s < 3; s++)
+            if (is_yolo11_cam)
             {
-                const int grid = (in_pad.w / strides[s]) * (in_pad.h / strides[s]);
-                if (offset + grid > out.h) break;
-                yolo11_proposals(out.row_range(offset, grid), strides[s], in_pad.w, in_pad.h,
-                                 prob_threshold, proposals);
-                offset += grid;
+                yolo11_cam_proposals(out, prob_threshold, proposals);
+            }
+            else
+            {
+                int offset = 0;
+                const int strides[3] = {8, 16, 32};
+                for (int s = 0; s < 3; s++)
+                {
+                    const int grid = (in_pad.w / strides[s]) * (in_pad.h / strides[s]);
+                    if (offset + grid > out.h) break;
+                    yolo11_proposals(out.row_range(offset, grid), strides[s], in_pad.w, in_pad.h,
+                                     prob_threshold, proposals);
+                    offset += grid;
+                }
             }
         }
         else if (is_nanodet_plus)
@@ -586,7 +633,11 @@ int main(int argc, char** argv)
             y1 = std::max(0.f, std::min(1.f, y1));
             if (x1 <= x0 || y1 <= y0) continue;
 
-            const char* label = (obj.label >= 0 && obj.label < num_class_names) ? class_names[obj.label] : "object";
+            const char* label;
+            if (is_yolo11_cam)
+                label = (obj.label >= 0 && obj.label < num_cam_class_names) ? cam_class_names[obj.label] : "object";
+            else
+                label = (obj.label >= 0 && obj.label < num_class_names) ? class_names[obj.label] : "object";
             printf("%s{\"label\":\"%s\",\"confidence\":%.4f,\"x_min\":%.5f,\"y_min\":%.5f,\"x_max\":%.5f,\"y_max\":%.5f}",
                    written ? "," : "", label, obj.prob, x0, y0, x1, y1);
             written++;

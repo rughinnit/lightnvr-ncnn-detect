@@ -21,7 +21,7 @@ NanoDet-m, and needs no Python packages at runtime.
 | --- | --- |
 | `build.sh` | clones ncnn at the pinned commit, builds it SSE2-only, compiles the worker and the benchmark |
 | `fetch-models.sh` | downloads the models (NanoDet-m, NanoDet-Plus-m-416, YOLO11n) and test image, verifies sha256 |
-| `nanodet_worker.cpp` | persistent worker: one JPEG per stdin line, one JSON line out (letterbox, DFL decode, NMS); supports `nanodet`, `nanodet_raw`, `nanodet_plus` and `yolo11` graphs |
+| `nanodet_worker.cpp` | persistent worker: one JPEG per stdin line, one JSON line out (letterbox, DFL/NMS decode); supports `nanodet`, `nanodet_raw`, `nanodet_plus`, `yolo11` and the fine-tuned 4-class `yolo11_cam` graph |
 | `detectd.py` | HTTP service on 127.0.0.1:9001: multipart parsing, class filter, worker supervision, multi-model merge |
 | `bench_det.cpp` | forward-pass timing harness |
 | `detectd.service` | systemd unit |
@@ -35,19 +35,19 @@ NanoDet-m, and needs no Python packages at runtime.
 ./build.sh
 ./fetch-models.sh
 python3 detectd.py          # YOLO11n at 640 (default)
-DETECTD_MODEL=nanodet:320@0.26,nanodet_raw:360,nanodet_raw:447@0.27 python3 detectd.py
+DETECTD_MODEL=yolo11_cam:416 python3 detectd.py
 ```
 
 `DETECTD_MODEL` takes one model or a comma-separated list of
 `<kind>[:size][@min_conf]` specs (`nanodet`, `nanodet_raw`, `nanodet_plus`,
-`yolo11`). With several models each gets one OpenMP thread and they run
-concurrently; same-label boxes that overlap (>0.5 IoU) or nest inside a stronger
-box are merged before the response. `nanodet_raw` is the same graph as
-`nanodet` without the automatic low-light contrast stretch. The deployed node
-runs three passes of `nanodet_m`, with no class filter: `nanodet` at 320 on the
-stretched night frame for `car`, `nanodet_raw` at 360 on the raw frame for
-`potted plant`, and `nanodet_raw` at 447 for `motorcycle`/`person` when one
-crosses (docs/FINDINGS.md #23-#25).
+`yolo11`, `yolo11_cam`). With several models each gets one OpenMP thread and
+they run concurrently; same-label boxes that overlap (>0.5 IoU) or nest inside
+a stronger box are merged before the response. The deployed node runs
+`yolo11_cam:416`: a fine-tuned YOLO11n with 4 classes (`car`, `potted plant`,
+`motorcycle`, `person`), trained on 314 frames from this camera (finding 26).
+The earlier three-pass `nanodet_m` setup (`nanodet:320@0.26`,
+`nanodet_raw:360`, `nanodet_raw:447@0.27`) remains available as a fallback and
+is documented in findings 23-25.
 
 ```sh
 curl -s http://127.0.0.1:9001/health
@@ -112,7 +112,7 @@ are also accepted (`{"data": "..."}`), and `GET /health` returns
 | --- | --- | --- |
 | FastestDet | 352 | 16.8 |
 | NanoDet-m | 320 | 6.9 |
-| NanoDet-m 320 + raw 360 + raw 447 (deployed triple pass) | 320/360/447 | 2.0 live (510 ms per request) |
+| YOLO11n camera fine-tune, 4 classes (deployed single model) | 416x256 | ~2.7 live (~350 ms per request) |
 | YOLO11n | 320 | 4.6 |
 | YOLO11n | 640 | 1.0 (1.04 s end to end through detectd) |
 | MobileNet-SSD int8 | 300 | 4.8 |
