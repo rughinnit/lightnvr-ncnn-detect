@@ -220,18 +220,19 @@ The worker must apply the threshold, which it does.
 | Measured | **~330-380 ms** per request live (occasional 600-690 ms under load), median 1.0 s cadence kept |
 
 The fine-tuned model replaces the three-pass NanoDet tuning (findings 23-25).
-Training summary (finding 27): 474 train / 104 val images from this camera's
+Training summary (finding 27): 500 train / 104 val images from this camera's
 recordings plus COCO examples for the new classes. Camera classes keep the
 previous 4-class behavior; the added classes are fence, truck, bus, bicycle,
-dog, cat and bird. On the 325 camera frames in the dataset: 179 closed-fence
-frames all detect `fence`, 146 open frames have no `fence` detection and no
-false detections of the new classes; the night cat frame returns `cat` 0.92
-with `fence` 0.97; the four dog frames return `dog` 0.88-0.94; the 18:27
+dog, cat and bird. On the 351 camera frames in the dataset: 179 closed-fence
+frames all detect `fence`, 172 open frames have no `fence` detection and no
+false detections of the new classes; the night cat frame returns `cat` 0.94
+with `fence` 0.96; the four dog frames return `dog` 0.84-0.96; the 18:27
 motorbike crossing returns `motorcycle` + rider `person` on the previously
-missed frames (ev_15, ev_19, ev_22, ev_23). Pickup and box-pickup reference
-photos return `truck` 0.76-0.98. The 11-class ncnn weights are published on the
-Hugging Face Hub (`rughinnit/v380-cctv`, weights only, no frames) and fetched
-with sha256 by `fetch-models.sh`.
+missed frames (ev_15, ev_19, ev_22, ev_23). Squatting/crouching people return
+`person`, not `motorcycle` (held-out 14:14:22 and 14:16:30 frames).
+Pickup and box-pickup reference photos return `truck` 0.96-0.98. The 11-class
+ncnn weights are published on the Hugging Face Hub (`rughinnit/v380-cctv`,
+weights only, no frames) and fetched with sha256 by `fetch-models.sh`.
 
 `detectd.py` still accepts a comma-separated list of `<kind>[:size][@min_conf]`
 specs; `nanodet_worker` also keeps the `nanodet`, `nanodet_raw`, `nanodet_plus`

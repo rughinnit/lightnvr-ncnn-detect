@@ -626,27 +626,34 @@ missing on several 18:27 night crossing frames. The deployed model was retrained
 with 11 classes in this order: `car, potted plant, motorcycle, person, fence,
 truck, bus, bicycle, dog, cat, bird`.
 
-Dataset: 474 train / 104 val images.
+Dataset: 500 train / 104 val images.
 - Camera frames: the original 257/56 split plus 4 verified dog frames, 1 cat
   frame, 3 extra verified moto/car frames, and fence labels added to 179 closed
-  gate frames (day/night, person/moto/static) with 146 open-gate frames left
+  gate frames (day/night, person/moto/static) with 172 open-gate frames left
   unlabeled for fence.
 - Rider labels on the 18:27 night crossing (frames ev_07..ev_24) rebuilt
   consistently: motorcycle box retained and a rider `person` box derived above
   the motorcycle for every frame; previously 10 frames lacked `person` and 2
   exit frames lacked `motorcycle`.
+- Hard negatives for squatting/crouching people: 26 frames from the 14:14 and
+  14:16 events on 2026-12-20 where a crouching man near the tree or a squatting
+  man at the top ridge had been labeled `motorcycle` by the previous version;
+  these frames carry `person` boxes for both people and no `motorcycle` label.
+  Five held-out frames from the same events (14:14:15, 14:14:22, 14:14:55,
+  14:16:30, 14:16:55) are kept out of training for acceptance checks.
 - Generic classes: 25 COCO128 images plus 180 COCO train2017 and 48 COCO
   val2017 images (30 train / 8 val per new class, all mapped classes labeled),
   and 4 pickup/box-pickup reference photos added to train with `truck` boxes.
 
 Training: YOLO11n from `yolo11n.pt`, imgsz 416, batch 16, flips disabled,
-416x256 ncnn export including the decode graph. The final run continued from
-the first 11-class camera fine-tune on the combined dataset with AdamW
-(lr0 0.00025, cosine, 80 epochs, mosaic off for the last 15). On the clean
-104-image mixed val set the final checkpoint reaches mAP50 0.627 / mAP50-95
-0.466 overall (camera `fence` AP50 1.0, `motorcycle` 0.91, `potted plant`
-0.99; generic classes trained on small COCO subsets score lower on the mixed
-val set, so targeted checks below were used for acceptance).
+416x256 ncnn export including the decode graph. The final continuation run
+started from the previous 11-class checkpoint on the combined dataset with
+AdamW (lr0 0.0002, cosine, 70 epochs, mosaic off for the last 12, best
+checkpoint selected by val fitness). On the clean 104-image mixed val set the
+final checkpoint reaches mAP50 0.629 / mAP50-95 0.466 overall (camera `fence`
+AP50 1.0, `potted plant` 0.98, `motorcycle` 0.87; generic classes trained on
+small COCO subsets score lower on the mixed val set, so targeted checks below
+were used for acceptance).
 
 Worker changes:
 - `cam_class_names` holds all 11 labels and the decoder already reads N from
@@ -659,23 +666,27 @@ Worker changes:
 
 Acceptance checks on the antiX host:
 - 20:44 open gate: `car` + `potted plant` only, no `fence`.
-- 325 camera frames: 179/179 closed-fence frames detect `fence`; 0/146
+- 351 camera frames: 179/179 closed-fence frames detect `fence`; 0/172
   open-gate frames detect `fence`; 0 false detections of the six new classes
-  on camera frames; four dog frames return `dog` 0.88-0.94; the night cat frame
-  returns `cat` 0.92, `fence` 0.97, `potted plant` 0.83.
-- 18:27 crossing: ev_15 -> motorcycle 0.91, person 0.83; ev_19 -> motorcycle
-  0.87, person 0.73; ev_22 -> motorcycle 0.88, person 0.74; ev_23 ->
-  motorcycle 0.82, person 0.66.
-- Pickup and box-pickup references: `truck` 0.76-0.98.
-- Generic photo checks through ncnn at 416x256: bus 0.95, bicycle 0.91
-  (plus the dog in the same frame 0.94), bird 0.96, dog 0.94, truck 0.48 in one
-  mixed photo. The 4:3 cat photo scores cat 0.86 in PyTorch at 416 square but
-  is missed by the fixed 416x256 ncnn letterbox; the actual 16:9 camera cat
-  frame returns cat 0.92 in ncnn.
-- Live: ~330-380 ms per request (occasional 600-690 ms), 1.0 s cadence kept;
+  on camera frames; four dog frames return `dog` 0.84-0.96; the night cat frame
+  returns `cat` 0.94, `fence` 0.96, `potted plant` 0.89.
+- Held-out squatting/crouching-person frames: 14:14:22 -> car 0.97, plant 0.95,
+  person 0.91 and no motorcycle; 14:14:55 -> car 0.97, plant 0.94, person 0.91
+  + 0.88, no motorcycle; 14:16:30 -> car 0.97, plant 0.95, woman person 0.86,
+  squatting man person 0.85, no motorcycle or dog.
+- 18:27 crossing: ev_15 -> motorcycle 0.91, person 0.87; ev_19 -> motorcycle
+  0.89, person 0.78; ev_22 -> motorcycle 0.89, person 0.78; ev_23 ->
+  motorcycle 0.88, person 0.82.
+- Pickup and box-pickup references: `truck` 0.96-0.98.
+- Generic photo checks through ncnn at 416x256: bus 0.97, bicycle 0.94
+  (plus the dog in the same frame 0.93), bird 0.95, dog 0.95, truck 0.56 in
+  one mixed photo. The 4:3 cat photo scores cat 0.86 in PyTorch at 416 square
+  but is missed by the fixed 416x256 ncnn letterbox; the actual 16:9 camera cat
+  frame returns cat 0.94 in ncnn.
+- Live: ~330-380 ms per request (occasional 600-800 ms), 1.0 s cadence kept;
   live frames during the check returned only `car` + `potted plant`.
 
 Model files on the node are `models/v380-cctv.ncnn.param` and `.bin`; the
-previous 4-class files and worker are kept as `*.bak.<timestamp>`. Weights are
+previous model files and worker are kept as `*.bak.<timestamp>`. Weights are
 published on `rughinnit/v380-cctv`; hashes are in `MANIFEST.md` and
 `fetch-models.sh`.

@@ -35,7 +35,7 @@ fetch "https://ultralytics.com/images/bus.jpg" images/bus.jpg  c02019c4979c191eb
 fetch "https://huggingface.co/rughinnit/v380-cctv/resolve/main/v380-cctv.ncnn.param" \
       models/v380-cctv.ncnn.param cc7f76750554c3cc8cad2aa2d2ecaa9dd5ad48b76b1aeffb2713c20633528926
 fetch "https://huggingface.co/rughinnit/v380-cctv/resolve/main/v380-cctv.ncnn.bin" \
-      models/v380-cctv.ncnn.bin 37938a65772b1c45693d1baaf8cd0df2bb881da7ba8c27e3155183288cbcac27
+      models/v380-cctv.ncnn.bin fe64f111c750891308f020ed5fab4c1a31ab68ed93d57c5278ebbee10251b866
 
 # NanoDet-Plus-m-416 is distributed only as a zip on the upstream release page.
 fetch_plus() {
