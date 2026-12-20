@@ -214,31 +214,34 @@ The worker must apply the threshold, which it does.
 | --- | --- |
 | Path | `/home/axioo/objdet` |
 | Worker | `nanodet_worker` (ncnn, SSE2-only build) |
-| Model | **v380-cctv** - fine-tuned YOLO11n, 4 classes (`car`, `potted plant`, `motorcycle`, `person`), ncnn export at 416x256 (`DETECTD_MODEL=v380-cctv:416`; files `models/v380-cctv.ncnn.param` / `.bin`) |
+| Model | **v380-cctv** - fine-tuned YOLO11n, 11 classes (`car`, `potted plant`, `motorcycle`, `person`, `fence`, `truck`, `bus`, `bicycle`, `dog`, `cat`, `bird`), ncnn export at 416x256 (`DETECTD_MODEL=v380-cctv:416`; files `models/v380-cctv.ncnn.param` / `.bin`) |
 | API | `detectd.py` on 127.0.0.1:9001, light-object-detect contract |
 | Threads | one worker, 2 OpenMP threads (`DETECTD_THREADS` default for a single model) |
-| Measured | **~350 ms** per request live (range 345-366 ms), median 1.0 s cadence kept |
+| Measured | **~330-380 ms** per request live (occasional 600-690 ms under load), median 1.0 s cadence kept |
 
 The fine-tuned model replaces the three-pass NanoDet tuning (findings 23-25).
-Training summary (finding 26): 314 labeled frames from this camera's recordings
-(day, night, rain, gate open/closed, people, passing motorcycles; 257 train /
-56 val), labels bootstrapped with pretrained teachers and reviewed, 140 epochs
-YOLO11n on a Colab T4, flips disabled for the fixed view. Validation mAP50
-0.867, mAP50-95 0.661. On the held-out 20:44 frames all 29 return exactly
-`car` + `potted plant`; the 18:27 crossing returns `motorcycle` 0.86-0.91 with
-`car`/`potted plant` (and `person` up to 0.57); the six fence frames return
-only `car` + `potted plant`. The 4-class ncnn weights are published on the
+Training summary (finding 27): 474 train / 104 val images from this camera's
+recordings plus COCO examples for the new classes. Camera classes keep the
+previous 4-class behavior; the added classes are fence, truck, bus, bicycle,
+dog, cat and bird. On the 325 camera frames in the dataset: 179 closed-fence
+frames all detect `fence`, 146 open frames have no `fence` detection and no
+false detections of the new classes; the night cat frame returns `cat` 0.92
+with `fence` 0.97; the four dog frames return `dog` 0.88-0.94; the 18:27
+motorbike crossing returns `motorcycle` + rider `person` on the previously
+missed frames (ev_15, ev_19, ev_22, ev_23). Pickup and box-pickup reference
+photos return `truck` 0.76-0.98. The 11-class ncnn weights are published on the
 Hugging Face Hub (`rughinnit/v380-cctv`, weights only, no frames) and fetched
 with sha256 by `fetch-models.sh`.
 
 `detectd.py` still accepts a comma-separated list of `<kind>[:size][@min_conf]`
 specs; `nanodet_worker` also keeps the `nanodet`, `nanodet_raw`, `nanodet_plus`
 and `yolo11` decoders for fallback experiments. The `v380-cctv` kind (alias
-`yolo11_cam`) decodes the exported graph whose `out0` is `(anchors, 8)` in
-letterboxed pixels: `cx, cy, w, h` plus 4 class scores; the worker applies
-class-agnostic NMS at 0.45.
-`detection_object_filter` is `none`; the model itself only has those four
-classes.
+`yolo11_cam`) decodes the exported graph whose `out0` is `(anchors, 4+N)` in
+letterboxed pixels: `cx, cy, w, h` plus N class scores; the worker applies
+class-agnostic NMS at 0.45. For `v380-cctv` the worker letterboxes into the
+fixed 416x256 input shape the export expects and skips the night contrast
+stretch because the model was trained on unmodified frames.
+`detection_object_filter` is `none`; the model itself has all eleven classes.
 
 `GOMP_SPINCOUNT=0` is set in `/etc/sv/detectd/run`; without it idle libgomp
 threads spun against the worker on the two-core T6400 (finding 24).

@@ -30,12 +30,12 @@ fetch "$ASSETS/yolo11n.ncnn.param"  models/yolo11n.ncnn.param  3e928cc8b0718835a
 fetch "$ASSETS/yolo11n.ncnn.bin"    models/yolo11n.ncnn.bin    2e1b06fa4210739a71d0bf3132e2f6560e46281e8e071292f2857b3bda726285
 fetch "https://ultralytics.com/images/bus.jpg" images/bus.jpg  c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63
 
-# Fine-tuned 4-class camera model (YOLO11n, 416x256), stored as weights only on
+# Fine-tuned 11-class camera model (YOLO11n, 416x256), stored as weights only on
 # the Hugging Face Hub; no training images are published.
 fetch "https://huggingface.co/rughinnit/v380-cctv/resolve/main/v380-cctv.ncnn.param" \
-      models/v380-cctv.ncnn.param e77c84765f2d65efdae2725af40f1393c25ea18fe98f965f41d623880efc5fbe
+      models/v380-cctv.ncnn.param cc7f76750554c3cc8cad2aa2d2ecaa9dd5ad48b76b1aeffb2713c20633528926
 fetch "https://huggingface.co/rughinnit/v380-cctv/resolve/main/v380-cctv.ncnn.bin" \
-      models/v380-cctv.ncnn.bin a171e4f54956378743dd648f1ab13f90d8eed50432011afa31cc2f35161d080e
+      models/v380-cctv.ncnn.bin 37938a65772b1c45693d1baaf8cd0df2bb881da7ba8c27e3155183288cbcac27
 
 # NanoDet-Plus-m-416 is distributed only as a zip on the upstream release page.
 fetch_plus() {

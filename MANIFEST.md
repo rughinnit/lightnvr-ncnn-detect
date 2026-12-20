@@ -24,8 +24,8 @@ Everything below was measured on the target machine, not estimated.
 | nanodet-plus-m_416.param | sha256 `d79e18ecd8595081bb29fdf0c790a47fcea96fbf58598350569a92e71e915b72` |
 | nanodet-plus-m_416.bin | sha256 `f7555ca6cb9650ee41e2f0a53fdf46b6e187a2a09792208d8c3eec033b6ac615` |
 | nanodet-plus-m_416_ncnn.zip | sha256 `16696bb22b77f04d2e098ec1c2ac079d10e7ea94e2c1e0228934345a1bc429e1` |
-| v380-cctv.ncnn.param | sha256 `e77c84765f2d65efdae2725af40f1393c25ea18fe98f965f41d623880efc5fbe` (HF `rughinnit/v380-cctv`) |
-| v380-cctv.ncnn.bin | sha256 `a171e4f54956378743dd648f1ab13f90d8eed50432011afa31cc2f35161d080e` (HF `rughinnit/v380-cctv`) |
+| v380-cctv.ncnn.param | sha256 `cc7f76750554c3cc8cad2aa2d2ecaa9dd5ad48b76b1aeffb2713c20633528926` (HF `rughinnit/v380-cctv`) |
+| v380-cctv.ncnn.bin | sha256 `37938a65772b1c45693d1baaf8cd0df2bb881da7ba8c27e3155183288cbcac27` (HF `rughinnit/v380-cctv`) |
 | bus.jpg | sha256 `c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63` |
 | LightNVR | 0.41.11, commit `1bc18d82` |
 | V380Decoder | PyanSofyan/V380Decoder release `linux-x64` |

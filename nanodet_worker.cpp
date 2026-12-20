@@ -41,8 +41,11 @@ static const char* class_names[] = {
     "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
     "hair drier", "toothbrush"
 };
-static const char* cam_class_names[] = {"car", "potted plant", "motorcycle", "person"};
-static const int num_cam_class_names = 4;
+// v380-cctv fine-tuned camera model class order. The first four entries match
+// the older 4-class export; the expanded export uses all eleven.
+static const char* cam_class_names[] = {"car", "potted plant", "motorcycle", "person",
+                                        "fence", "truck", "bus", "bicycle", "dog", "cat", "bird"};
+static const int num_cam_class_names = 11;
 static const int num_class_names = (int)(sizeof(class_names) / sizeof(class_names[0]));
 
 static inline float sigmoid(float x)
@@ -365,9 +368,11 @@ static void nanodet_plus_proposals(const ncnn::Mat& feats, int in_w, int in_h,
 }
 
 // ------------------------------------------------------------ yolo11_cam
-// Fine-tuned 4-class YOLO11n camera model exported to ncnn with the decode
-// graph included (no NMS): out0 is dims=2 w=anchors h=4+classes, rows are
-// cx, cy, w, h, score0..score3 in letterboxed input pixels.
+// Fine-tuned camera YOLO11n model exported to ncnn with the decode graph
+// included (no NMS): out0 is dims=2 w=anchors h=4+classes, rows are
+// cx, cy, w, h, score0..score(N-1) in letterboxed input pixels. The number of
+// classes is read from the output tensor, so both the 4-class and the expanded
+// 11-class export decode with this function.
 static void yolo11_cam_proposals(const ncnn::Mat& out, float prob_threshold,
                                  std::vector<Object>& objects)
 {
@@ -464,7 +469,8 @@ int main(int argc, char** argv)
     }
 
     fprintf(stderr, "worker ready: %s (%s, %dx%d), threads=%d\n",
-            param_path, model.c_str(), target_size, target_size, num_threads);
+            param_path, model.c_str(), is_yolo11_cam ? 416 : target_size,
+            is_yolo11_cam ? 256 : target_size, num_threads);
 
     std::string line;
     while (std::getline(std::cin, line))
@@ -502,8 +508,9 @@ int main(int argc, char** argv)
         const bool night = (luma < 60.f);
         // nanodet_raw is the same graph without automatic contrast stretch:
         // at 360/447 the raw night frame keeps the tree as potted plant while
-        // the stretched frame yields the car at 320.
-        if (night && !is_nanodet_raw) stretch_contrast(bgr, luma);
+        // the stretched frame yields the car at 320. The fine-tuned camera
+        // model was trained on unmodified frames, so do not stretch for it.
+        if (night && !is_nanodet_raw && !is_yolo11_cam) stretch_contrast(bgr, luma);
 
         // the threshold is LightNVR's decision; use it as sent, only guarding
         // against nonsense values
@@ -517,7 +524,21 @@ int main(int argc, char** argv)
         int w = width;
         int h = height;
         float scale = 1.f;
-        if (w > h)
+        if (is_yolo11_cam)
+        {
+            // The camera export embeds reshape/output dimensions for a fixed
+            // 416x256 input. Fit the frame inside that box and pad the rest.
+            const int cam_w = 416;
+            const int cam_h = 256;
+            const float sx = (float)cam_w / width;
+            const float sy = (float)cam_h / height;
+            scale = sx < sy ? sx : sy;
+            w = std::max(1, (int)(width * scale));
+            h = std::max(1, (int)(height * scale));
+            if (w > cam_w) w = cam_w;
+            if (h > cam_h) h = cam_h;
+        }
+        else if (w > h)
         {
             scale = (float)target_size / w;
             w = target_size;
@@ -532,8 +553,10 @@ int main(int argc, char** argv)
         if (w < 1) w = 1;
         if (h < 1) h = 1;
 
-        int wpad = (w + max_stride - 1) / max_stride * max_stride - w;
-        int hpad = (h + max_stride - 1) / max_stride * max_stride - h;
+        const int padded_w = is_yolo11_cam ? 416 : (w + max_stride - 1) / max_stride * max_stride;
+        const int padded_h = is_yolo11_cam ? 256 : (h + max_stride - 1) / max_stride * max_stride;
+        int wpad = padded_w - w;
+        int hpad = padded_h - h;
 
         ncnn::Mat in;
         if (is_yolo11_any)

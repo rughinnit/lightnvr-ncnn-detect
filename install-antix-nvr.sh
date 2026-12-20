@@ -246,8 +246,9 @@ cat > /etc/sv/detectd/run <<EOF
 #!/bin/sh
 exec 2>&1
 cd $OBJ
-# Fine-tuned 4-class (car, potted plant, motorcycle, person) YOLO11n model
-# "v380-cctv" for this camera, exported to ncnn at 416x256. No class filter.
+# Fine-tuned 11-class (car, potted plant, motorcycle, person, fence, truck, bus,
+# bicycle, dog, cat, bird) YOLO11n model "v380-cctv" for this camera, exported
+# to ncnn at 416x256. No class filter.
 # GOMP_SPINCOUNT=0 stops idle OpenMP threads from busy-spinning on two cores.
 export GOMP_SPINCOUNT=0
 export DETECTD_MODEL=$DETECT_MODEL
