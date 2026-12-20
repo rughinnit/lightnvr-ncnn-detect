@@ -214,7 +214,7 @@ The worker must apply the threshold, which it does.
 | --- | --- |
 | Path | `/home/axioo/objdet` |
 | Worker | `nanodet_worker` (ncnn, SSE2-only build) |
-| Model | **yolo11_cam** - fine-tuned YOLO11n, 4 classes (`car`, `potted plant`, `motorcycle`, `person`), ncnn export at 416x256 (`DETECTD_MODEL=yolo11_cam:416`) |
+| Model | **v380-cctv** - fine-tuned YOLO11n, 4 classes (`car`, `potted plant`, `motorcycle`, `person`), ncnn export at 416x256 (`DETECTD_MODEL=v380-cctv:416`; files `models/v380-cctv.ncnn.param` / `.bin`) |
 | API | `detectd.py` on 127.0.0.1:9001, light-object-detect contract |
 | Threads | one worker, 2 OpenMP threads (`DETECTD_THREADS` default for a single model) |
 | Measured | **~350 ms** per request live (range 345-366 ms), median 1.0 s cadence kept |
@@ -228,14 +228,15 @@ YOLO11n on a Colab T4, flips disabled for the fixed view. Validation mAP50
 `car` + `potted plant`; the 18:27 crossing returns `motorcycle` 0.86-0.91 with
 `car`/`potted plant` (and `person` up to 0.57); the six fence frames return
 only `car` + `potted plant`. The 4-class ncnn weights are published on the
-Hugging Face Hub (`rughinnit/axioo-nvr-yolo11n-camera`, weights only, no
-frames) and fetched with sha256 by `fetch-models.sh`.
+Hugging Face Hub (`rughinnit/v380-cctv`, weights only, no frames) and fetched
+with sha256 by `fetch-models.sh`.
 
 `detectd.py` still accepts a comma-separated list of `<kind>[:size][@min_conf]`
 specs; `nanodet_worker` also keeps the `nanodet`, `nanodet_raw`, `nanodet_plus`
-and `yolo11` decoders for fallback experiments. `yolo11_cam` decodes the
-exported graph whose `out0` is `(anchors, 8)` in letterboxed pixels: `cx, cy,
-w, h` plus 4 class scores; the worker applies class-agnostic NMS at 0.45.
+and `yolo11` decoders for fallback experiments. The `v380-cctv` kind (alias
+`yolo11_cam`) decodes the exported graph whose `out0` is `(anchors, 8)` in
+letterboxed pixels: `cx, cy, w, h` plus 4 class scores; the worker applies
+class-agnostic NMS at 0.45.
 `detection_object_filter` is `none`; the model itself only has those four
 classes.
 

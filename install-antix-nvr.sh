@@ -2,7 +2,7 @@
 # install-antix-nvr.sh - rebuild this NVR node on antiX (runit) from scratch
 #
 #   sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
-#        [--detect-model "yolo11_cam:416"] \
+#        [--detect-model "v380-cctv:416"] \
 #        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102] \
 #        [--cam-mac 02:11:22:33:44:55]
 #
@@ -31,7 +31,7 @@ CAM_IP=""
 CAM_USER=""
 CAM_MAC=""
 LAN_ADDR=192.168.1.100/24
-DETECT_MODEL="yolo11_cam:416"
+DETECT_MODEL="v380-cctv:416"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n== %s\n' "$*"; }
@@ -246,8 +246,8 @@ cat > /etc/sv/detectd/run <<EOF
 #!/bin/sh
 exec 2>&1
 cd $OBJ
-# Fine-tuned 4-class (car, potted plant, motorcycle, person) YOLO11n for this
-# camera, exported to ncnn at 416x256. No class filter is applied.
+# Fine-tuned 4-class (car, potted plant, motorcycle, person) YOLO11n model
+# "v380-cctv" for this camera, exported to ncnn at 416x256. No class filter.
 # GOMP_SPINCOUNT=0 stops idle OpenMP threads from busy-spinning on two cores.
 export GOMP_SPINCOUNT=0
 export DETECTD_MODEL=$DETECT_MODEL

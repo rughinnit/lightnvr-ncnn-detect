@@ -32,10 +32,10 @@ fetch "https://ultralytics.com/images/bus.jpg" images/bus.jpg  c02019c4979c191eb
 
 # Fine-tuned 4-class camera model (YOLO11n, 416x256), stored as weights only on
 # the Hugging Face Hub; no training images are published.
-fetch "https://huggingface.co/rughinnit/axioo-nvr-yolo11n-camera/resolve/main/nvr-yolo11n.ncnn.param" \
-      models/nvr-yolo11n.ncnn.param e77c84765f2d65efdae2725af40f1393c25ea18fe98f965f41d623880efc5fbe
-fetch "https://huggingface.co/rughinnit/axioo-nvr-yolo11n-camera/resolve/main/nvr-yolo11n.ncnn.bin" \
-      models/nvr-yolo11n.ncnn.bin a171e4f54956378743dd648f1ab13f90d8eed50432011afa31cc2f35161d080e
+fetch "https://huggingface.co/rughinnit/v380-cctv/resolve/main/v380-cctv.ncnn.param" \
+      models/v380-cctv.ncnn.param e77c84765f2d65efdae2725af40f1393c25ea18fe98f965f41d623880efc5fbe
+fetch "https://huggingface.co/rughinnit/v380-cctv/resolve/main/v380-cctv.ncnn.bin" \
+      models/v380-cctv.ncnn.bin a171e4f54956378743dd648f1ab13f90d8eed50432011afa31cc2f35161d080e
 
 # NanoDet-Plus-m-416 is distributed only as a zip on the upstream release page.
 fetch_plus() {

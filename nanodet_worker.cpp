@@ -5,7 +5,7 @@
 // Coordinates are normalized 0-1, confidence 0-1, matching the
 // light-object-detect wire format used by LightNVR's api detection engine.
 //
-// usage: nanodet_worker <param> <bin> <threads> [nanodet|nanodet_raw|nanodet_plus|yolo11|yolo11_cam] [size]
+// usage: nanodet_worker <param> <bin> <threads> [nanodet|nanodet_raw|nanodet_plus|yolo11|yolo11_cam|v380-cctv] [size]
 //
 // Both models are COCO 80 classes. nanodet runs at 320, yolo11 at 640; both
 // letterbox the frame and report boxes in normalized source-frame coordinates.
@@ -435,7 +435,7 @@ int main(int argc, char** argv)
     int num_threads = argc > 3 ? atoi(argv[3]) : 2;
     const std::string model = argc > 4 ? argv[4] : "nanodet";
     const bool is_yolo11 = (model == "yolo11");
-    const bool is_yolo11_cam = (model == "yolo11_cam");
+    const bool is_yolo11_cam = (model == "yolo11_cam" || model == "v380-cctv");
     const bool is_yolo11_any = (is_yolo11 || is_yolo11_cam);
     const bool is_nanodet_plus = (model == "nanodet_plus");
     const bool is_nanodet_raw = (model == "nanodet_raw");

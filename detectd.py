@@ -23,7 +23,8 @@ Environment:
     DETECTD_HOST    default 127.0.0.1
     DETECTD_PORT    default 9001
     DETECTD_MODEL   comma-separated <kind>[:size][@min_conf] list, kinds:
-                    nanodet, nanodet_raw, nanodet_plus, yolo11, yolo11_cam; default yolo11
+                    v380-cctv, nanodet, nanodet_raw, nanodet_plus, yolo11,
+                    yolo11_cam (alias of v380-cctv); default yolo11
     DETECTD_PARAM   override param path when a single model is configured
     DETECTD_BIN     override bin path when a single model is configured
     DETECTD_SIZE    override target size for every configured model
@@ -54,7 +55,8 @@ WORKER = os.environ.get("DETECTD_WORKER", os.path.join(BASE_DIR, "nanodet_worker
 # kind -> (default param, default bin, default target size)
 _DEFAULT_MODELS = {
     "yolo11": ("models/yolo11n.ncnn.param", "models/yolo11n.ncnn.bin", 640),
-    "yolo11_cam": ("models/nvr-yolo11n.ncnn.param", "models/nvr-yolo11n.ncnn.bin", 416),
+    "v380-cctv": ("models/v380-cctv.ncnn.param", "models/v380-cctv.ncnn.bin", 416),
+    "yolo11_cam": ("models/v380-cctv.ncnn.param", "models/v380-cctv.ncnn.bin", 416),
     "nanodet": ("models/nanodet_m.param", "models/nanodet_m.bin", 320),
     "nanodet_raw": ("models/nanodet_m.param", "models/nanodet_m.bin", 360),
     "nanodet_plus": ("models/nanodet-plus-m_416.param", "models/nanodet-plus-m_416.bin", 416),

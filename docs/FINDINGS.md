@@ -583,9 +583,9 @@ and one rider per event frame; one ambiguous frame skipped), host `nanodet_raw`
 360/447 for the whole-tree `potted plant` box, and a geometry check for the
 foreground car (the car is absent in some frames, so no fixed template box was
 used). Split 257 train / 56 val; the 18:27 peak (`ev_14..21`), two daytime moto
-events, 7 person frames and 12% of static frames were held out. Raw frames
-were not published; only the weights are on the Hugging Face Hub
-(`rughinnit/axioo-nvr-yolo11n-camera`, sha256 in `MANIFEST.md`).
+events, 7 person frames and 12% of static frames were held out. Raw frames were not published; only the weights of model `v380-cctv` are on the
+Hugging Face Hub (`rughinnit/v380-cctv`, weights `v380-cctv.ncnn.param` /
+`v380-cctv.ncnn.bin`, sha256 in `MANIFEST.md`).
 
 Training: Ultralytics YOLO11n from `yolo11n.pt` on a Colab Tesla T4, 416 px,
 150 epochs (patience 45, stopped at 140), batch 16, flips disabled for the fixed
@@ -614,4 +614,5 @@ Measured on the target box and held-out frames:
   about 67 C in warm daytime sun.
 
 The old three-pass NanoDet setup remains in `detectd.py` as a fallback option;
-the deployed service uses `DETECTD_MODEL=yolo11_cam:416`.
+the deployed service uses `DETECTD_MODEL=v380-cctv:416` (model `v380-cctv`;
+worker decoder alias `yolo11_cam`).
