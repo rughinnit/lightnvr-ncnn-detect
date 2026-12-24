@@ -2,6 +2,7 @@
 # install-antix-nvr.sh - rebuild this NVR node on antiX (runit) from scratch
 #
 #   sudo sh install-antix-nvr.sh --user axioo --iface eth0 --lan-addr 192.168.1.100/24 \
+#        [--gateway 192.168.1.1 --dns 192.168.1.1] \
 #        [--detect-model "v380-cctv:416"] \
 #        [--cam-id 74544845 --cam-pass SECRET --cam-ip 192.168.1.102] \
 #        [--cam-mac 02:11:22:33:44:55]
@@ -31,6 +32,8 @@ CAM_IP=""
 CAM_USER=""
 CAM_MAC=""
 LAN_ADDR=192.168.1.100/24
+GATEWAY=""
+DNS=""
 DETECT_MODEL="v380-cctv:416"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -41,6 +44,8 @@ while [ $# -gt 0 ]; do
         --user)     NVR_USER=$2; shift 2 ;;
         --iface)    NVR_IFACE=$2; shift 2 ;;
         --lan-addr) LAN_ADDR=$2; shift 2 ;;
+        --gateway)  GATEWAY=$2; shift 2 ;;
+        --dns)      DNS=$2; shift 2 ;;
         --detect-model) DETECT_MODEL=$2; shift 2 ;;
         --cam-id)   CAM_ID=$2; shift 2 ;;
         --cam-pass) CAM_PASS=$2; shift 2 ;;
@@ -113,9 +118,10 @@ cat > /etc/sv/eth0-camera/run <<EOF
 # A locally administered address logs in on the first attempt.
 #
 # Address: this segment's DHCP is unreliable and an IPv4LL fallback leaves the
-# camera unreachable, so the address is fixed. No default route is added, so
-# the internet path stays wherever it is configured (wlan0 on a repair setup,
-# nowhere in an offline camera-only deployment).
+# camera unreachable, so the address is fixed. No default route is added by
+# default, so the internet path stays wherever it is configured (wlan0 on a
+# repair setup, nowhere in an offline camera-only deployment). Setting GATEWAY
+# installs a default route on this interface for a wired internet uplink.
 #
 # dhcpcd ignores this interface (denyinterfaces in /etc/dhcpcd.conf), which is
 # why this service also owns the camera subnet route.
@@ -125,6 +131,7 @@ MAC=$CAM_MAC_VALUE
 ADDR=$LAN_ADDR_IP
 PREFIX=$LAN_ADDR_PREFIX
 CAM_SUBNET=$CAM_SUBNET
+GATEWAY=$GATEWAY
 
 while [ ! -e /sys/class/net/$NVR_IFACE ]; do sleep 2; done
 echo "eth0-camera: owning $NVR_IFACE (mac \$MAC, address \$ADDR/\$PREFIX)"
@@ -144,6 +151,9 @@ while :; do
     fi
     ip route replace "\$CAM_SUBNET" dev $NVR_IFACE src "\$ADDR" 2>/dev/null
     ip route replace 239.0.0.0/8 dev $NVR_IFACE 2>/dev/null
+    if [ -n "\$GATEWAY" ]; then
+        ip route replace default via "\$GATEWAY" dev $NVR_IFACE 2>/dev/null
+    fi
     sleep 20
 done
 EOF
@@ -163,6 +173,15 @@ if not re.search(r"(?m)^noipv4ll\s*$", s):
 io.open(p, "w", encoding="utf-8").write(s)
 PY
     echo "   dhcpcd: denyinterfaces $NVR_IFACE, noipv4ll"
+fi
+
+if [ -n "$DNS" ]; then
+    printf 'nameserver %s\n' "$DNS" > /etc/resolv.conf.head
+    chmod 644 /etc/resolv.conf.head
+    if ! grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then
+        printf 'nameserver %s\n' "$DNS" >> /etc/resolv.conf
+    fi
+    echo "   DNS: /etc/resolv.conf.head contains nameserver $DNS"
 fi
 
 [ -L /etc/service/eth0-camera ] || ln -s /etc/sv/eth0-camera /etc/service/eth0-camera
@@ -516,10 +535,16 @@ EOF
 fi
 cat <<EOF
 
-   The node is self-contained on the camera interface: $NVR_IFACE at
-   $LAN_ADDR_IP/$LAN_ADDR_PREFIX with MAC $CAM_MAC_VALUE, no default route, and
-   no DNS. That is the intended deployment -- internet is only needed for the
-   install itself. The UI is reachable from the camera LAN at
+   The node uses the camera interface $NVR_IFACE at $LAN_ADDR_IP/$LAN_ADDR_PREFIX
+   with MAC $CAM_MAC_VALUE. The UI is reachable from the camera LAN at
    http://$LAN_ADDR_IP:3000.
+EOF
+if [ -n "$GATEWAY" ]; then
+    echo "   Default route: via $GATEWAY on $NVR_IFACE (internet), DNS ${DNS:-not set}."
+else
+    echo "   Default route: none (camera-LAN-only deployment), DNS ${DNS:-not set}."
+fi
+cat <<EOF
+   ONVIF multicast stays pinned to $NVR_IFACE by 239.0.0.0/8.
 EOF
 

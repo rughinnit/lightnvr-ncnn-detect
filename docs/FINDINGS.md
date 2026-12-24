@@ -51,6 +51,12 @@ The same exception appears at boot when the unit starts before DHCP has given
 the camera interface an address. There the fix is ordering, not routing:
 `Wants=network-online.target` and `After=network-online.target`.
 
+The antiX node now pins `239.0.0.0/8 dev eth0` from `/etc/sv/eth0-camera/run`
+and starts `v380decoder` only after the camera MAC is present. It also runs
+with a default route via `eth0` (`default via 192.168.1.1 dev eth0`); the
+decoder stayed up for hours with no aborts in that state, confirming the
+multicast route is what protects it, not the absence of a default route.
+
 ## 2. Snapshot failures when the ffmpeg binary is missing
 
 ```

@@ -16,8 +16,18 @@ Everything needed to rebuild this node on antiX (runit), matching t210-antix.
 
 | Interface | Address | Role |
 | --- | --- | --- |
-| enp0s4 (wired) | 192.168.1.100/24, DHCP | camera LAN, **no internet**, `ipv4.never-default yes` |
-| wlx0025d3971097 (wifi) | 192.168.0.202/24 | internet + SSH |
+| enp0s4 / eth0 (wired) | 192.168.1.100/24, fixed | camera LAN; optional default route via `--gateway` |
+| wlx0025d3971097 / wlan0 (wifi) | 192.168.0.202/24 | internet + SSH when present |
+
+### Wired internet on eth0
+
+The default install stays camera-only (no default route, no DNS). Passing
+`--gateway` and `--dns` to `install-antix-nvr.sh` gives `eth0-camera` a default
+route via that gateway and writes `/etc/resolv.conf.head`; the service loop
+reasserts the route every 20 s, so it survives interface flaps without DHCP.
+The axioo host uses `GATEWAY=192.168.1.1` and DNS `192.168.1.1` / `1.1.1.1`;
+`239.0.0.0/8 dev eth0` remains in place so ONVIF multicast stays on the wired
+interface even if another default route appears.
 
 ### Deployment target: wired only
 
@@ -159,6 +169,9 @@ ip route add 239.0.0.0/8 dev enp0s4     # multicast follows the camera LAN
 ```
 
 Falling back to removing `--enable-onvif` also stops it, at the cost of PTZ.
+A default route on the wired interface is safe as long as this multicast route
+is present; with `default via 192.168.1.1 dev eth0`, both .NET's default
+interface choice and the explicit multicast route use `eth0`.
 
 ## LightNVR
 
