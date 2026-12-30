@@ -435,6 +435,11 @@ start/end range) read into a heap array grown with `realloc` with no cap.
 Measured after install: a 31 s segment returned 81 of 81 rows covering +0 to
 +31 s; a 300 s window returned 592 of 592 rows (120 KB JSON).
 
+Official LightNVR 0.51.2+ replaces this local patch with
+`[detection] playback_limit` in `/etc/lightnvr/lightnvr.ini` (default 200;
+`0` means unlimited rows for bounded start/end playback queries; live queries
+keep the 20-row cap). On Toshiba it is set to `0`.
+
 ## 23. A 1.5 s motorcycle crossing: model comparison and two-model deployment
 
 Between 18:27:10 and 18:27:25 on 2026-12-19 the database held only four

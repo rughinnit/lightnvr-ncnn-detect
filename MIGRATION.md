@@ -572,8 +572,9 @@ Measured after applying:
   for init/segments (finding 29). Headless Chrome measured 2304x2592 video,
   `readyState=4`, advancing `currentTime`, with the detection overlay drawn.
 - LightNVR upgraded from 0.50.1 to 0.51.3, which includes the playback
-  detection-limit fix (#1879 / PR #1880); `[detection] playback_limit = 200`
-  is set. Backup: `/root/lightnvr-upgrade-20261230163842`.
+  detection-limit fix (#1879 / PR #1880); `[detection] playback_limit = 0`
+  (unlimited rows for bounded start/end playback queries; live queries keep
+  the 20-row cap). Backup: `/root/lightnvr-upgrade-20261230163842`.
 - `install-detection-guards.sh` installed `/etc/sv/detect-annotate` (refresh
   `cctv` 30 s after each LightNVR start so detection stays annotation-only and
   writes no `detection_*` clips) and `/etc/sv/record-watchdog`. Verified a
