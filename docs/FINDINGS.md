@@ -714,10 +714,11 @@ main RTSP URL for 30 s continuous recording with audio, `sub_stream_url` uses
 the sub RTSP URL, and `detection_url = rtsp://127.0.0.1:8554/cctv_sub` keeps
 detection at 1 Hz on the smaller combined stream while recording stays full
 resolution. The generated go2rtc config contains `cctv` and `cctv_sub`.
-Verified: 30 s segment H264 2304x2592 + AAC 8 kHz mono, worker call ~205-239 ms
-per 640x720 frame, UI 200. The repo's `v380-cctv:416` model is still trained on
-the old axioo viewpoint and detects nothing on the current shelf test view;
-retrain on the new camera for production classes.
+Verified: 30 s segment H264 2304x2592 + AAC 8 kHz mono, UI 200. The repo's
+`v380-cctv:416` model was tried first but gave one car box plus false bus/truck
+on the stacked frame; the node runs generic YOLO11n at 640 (`yolo11:640`),
+which detects the car in both camera halves (0.92/0.90) at ~680-750 ms per sub
+frame. Retrain on the new camera for final classes.
 
 Toshiba's RTC resets the clock to 2009 at boot, so `chrony` runs under runit
 (`/etc/sv/chronyd`) with internet from DHCP on eth0.

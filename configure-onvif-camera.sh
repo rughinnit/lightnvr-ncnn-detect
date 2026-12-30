@@ -14,6 +14,7 @@
 #     --sub-rtsp  rtsp://192.168.1.103:554/live/ch00_1 \
 #     --onvif-port 8899 --onvif-profile PROFILE_000 \
 #     --width 2304 --height 2592 --fps 15 \
+#     --detect-model yolo11:640 \
 #     --remove-v380decoder
 set -eu
 
@@ -33,6 +34,7 @@ PTZ=1
 DETECT_ON_SUB=1
 THRESHOLD=0.25
 INTERVAL=1
+DETECT_MODEL=""
 REMOVE_V380=0
 DB=/var/lib/lightnvr/data/database/lightnvr.db
 LIGHTNVR_URL="http://localhost:9001/api/v1/detect"
@@ -56,6 +58,7 @@ while [ $# -gt 0 ]; do
         --ptz) PTZ=$2; shift 2 ;;
         --threshold) THRESHOLD=$2; shift 2 ;;
         --interval) INTERVAL=$2; shift 2 ;;
+        --detect-model) DETECT_MODEL=$2; shift 2 ;;
         --no-detection-sub) DETECT_ON_SUB=0; shift ;;
         --remove-v380decoder) REMOVE_V380=1; shift ;;
         *) die "unknown argument: $1" ;;
@@ -149,6 +152,24 @@ for r in cur.execute("select name,url,sub_stream_url,detection_url,width,height,
     print('   STREAM', r)
 con.close()
 PY
+
+if [ -n "$DETECT_MODEL" ]; then
+    echo "== setting detectd model $DETECT_MODEL =="
+    if [ -f /etc/sv/detectd/run ]; then cp -a /etc/sv/detectd/run "$BK/detectd.run"; fi
+    cat > /etc/sv/detectd/run <<EOF
+#!/bin/sh
+exec 2>&1
+cd /home/$NVR_USER/objdet
+export GOMP_SPINCOUNT=0
+export DETECTD_MODEL=$DETECT_MODEL
+exec chpst -u $NVR_USER /usr/bin/python3 detectd.py
+EOF
+    chmod 755 /etc/sv/detectd/run
+    sv down detectd 2>/dev/null || true
+    sleep 1
+    pkill -u "$NVR_USER" -f nanodet_worker 2>/dev/null || true
+    sv up detectd 2>/dev/null || true
+fi
 
 echo "== starting LightNVR =="
 sv up lightnvr

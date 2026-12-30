@@ -523,12 +523,14 @@ sudo sh configure-onvif-camera.sh \
   --sub-rtsp  rtsp://192.168.1.103:554/live/ch00_1 \
   --onvif-port 8899 --onvif-profile PROFILE_000 \
   --width 2304 --height 2592 --fps 15 \
+  --detect-model yolo11:640 \
   --remove-v380decoder
 ```
 
-The script backs up the DB and go2rtc config under `/root/onvif-camera-*`,
-stops and removes `v380decoder`, updates the `cctv` stream row, and restarts
-LightNVR. LightNVR generates two go2rtc streams from the row:
+The script backs up the DB, go2rtc config and detectd run file under
+`/root/onvif-camera-*`, stops and removes `v380decoder`, updates the `cctv`
+stream row, writes `/etc/sv/detectd/run` when `--detect-model` is given, and
+restarts LightNVR. LightNVR generates two go2rtc streams from the row:
 
 ```
 cctv:     rtsp://192.168.1.103:554/live/ch00_0#transport=tcp#timeout=30
@@ -551,14 +553,25 @@ Measured after applying:
   AAC **8000 Hz mono**, ~770 KB per 30 s segment on the test view; continuous
   recording is active and `annotation_only=true` so detection annotates the
   continuous recording rather than writing separate clips.
-- Detection: sub stream connected at 640x720, calls every ~1 s (log timestamps
-  one second apart), worker `v380-cctv:416` around 205-239 ms per request.
+- Detection: sub stream connected at 640x720; generic **YOLO11n COCO at 640**
+  (`DETECTD_MODEL=yolo11:640`) detects the car in both stacked camera views
+  (0.92 and 0.90) with no false bus/truck. Worker calls take 680-750 ms
+  (occasional ~1.0-1.1 s), LightNVR samples at ~1 s cadence, load ~0.7.
+  `v380-cctv:416` was tested instead and rejected here: it produced one car box
+  plus false `bus` 0.53 / `truck` 0.26 on the same frame and cannot resolve the
+  two stacked views. Latest repo `detectd.py`, rebuilt `nanodet_worker`, and all
+  models from `fetch-models.sh` are installed.
+- ONVIF/PTZ: device confirms `GetServices`, `GetProfiles`, `GetConfigurations`,
+  `GetStatus`, `GetNodes`; profiles `PROFILE_000`/`PROFILE_001` report PTZ and
+  PTZ node `PTZNODE_000` supports continuous pan/tilt/zoom. Stream row has
+  `ptz_enabled=1`, `is_onvif=1`, `onvif_port=8899`, `onvif_profile=PROFILE_000`.
 - UI: `http://192.168.1.100:3000` returns 200.
 - `v380decoder` service and directory removed; ports 8999/8080 no longer
   listened on.
-- Detection model caveat: `v380-cctv` is the 11-class model trained on axioo's
-  old outdoor fixed view. It produces no detections on the current indoor test
-  view (shelf/wall); retrain on frames from this camera for production accuracy.
+- Detection model caveat: the repo's 11-class `v380-cctv` model was trained on
+  axioo's old outdoor fixed view; on this dual-lens camera the generic 80-class
+  YOLO11n was better. Retrain a camera-specific model on frames from this
+  device when its final scene is set.
 
 Host time on this laptop is reset by a dead RTC (`Jan 1 2009` at boot); `chrony`
 is installed as a runit service `/etc/sv/chronyd` with the default Debian NTP
