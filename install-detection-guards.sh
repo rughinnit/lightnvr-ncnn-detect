@@ -125,7 +125,12 @@ for svc in detect-annotate record-watchdog; do
         ln -s "/etc/sv/$svc" "/etc/service/$svc"
     fi
 done
-# runsvdir notices the new symlinks on its own scan; wait briefly before status.
+# runsvdir notices the new symlinks on its own scan; wait briefly, then
+# restart any existing guard processes so they load the freshly written run
+# files (a shell reading a run file that is overwritten in place can stall).
 sleep 3
+sv restart /etc/service/detect-annotate >/dev/null 2>&1 || true
+sv restart /etc/service/record-watchdog >/dev/null 2>&1 || true
+sleep 1
 sv status /etc/service/detect-annotate /etc/service/record-watchdog || true
 echo "backup of previous service definitions (if any): $BK"
