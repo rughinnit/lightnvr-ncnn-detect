@@ -71,10 +71,10 @@ KEY_FILE=/etc/lightnvr/detect-annotate.key
 STREAM=cctv
 last=""
 while true; do
-    pid=$(sv status /etc/service/lightnvr 2>/dev/null | sed -n 's/.*(pid \([0-9][0-9]*\)).*/\1/p')
+    pid=$(sv status /etc/service/lightnvr 2>/dev/null | sed -n 's/.*lightnvr: (pid \([0-9][0-9]*\)).*/\1/p')
     if [ -n "$pid" ] && [ "$pid" != "$last" ]; then
         sleep 30
-        pid2=$(sv status /etc/service/lightnvr 2>/dev/null | sed -n 's/.*(pid \([0-9][0-9]*\)).*/\1/p')
+        pid2=$(sv status /etc/service/lightnvr 2>/dev/null | sed -n 's/.*lightnvr: (pid \([0-9][0-9]*\)).*/\1/p')
         if [ -n "$pid2" ] && [ "$pid2" = "$pid" ] && [ -s "$KEY_FILE" ]; then
             if curl -fsS --max-time 15 -X POST \
                 -H "X-API-Key: $(cat "$KEY_FILE")" \
