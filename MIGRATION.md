@@ -648,6 +648,15 @@ previous `v0.1.2` binary is kept at
   start; refresh of the override stream restarts go2rtc briefly, so recording
   resumes after a few seconds. Load with both cameras is around 2.0-2.6 on the
   two-core U5600.
+- Detection tuning applied after inspecting results: `detection_threshold=0.5`
+  and `detection_object_filter='include'` with
+  `person,car,motorcycle,bicycle,truck,dog,cat` on both streams. In 12 h before
+  tuning, `cctv` stored 17,916 `bus` (avg 0.41), 4,105 `train` (avg 0.33) and
+  3,925 `person` rows (avg 0.35, mostly tiny 0.03x0.06 false boxes at the top
+  edge), and `v360` stored 3 full-frame `bench` false boxes. After the change,
+  detectd still returns raw `bus` on the building, but LightNVR's include filter
+  drops it and stores only the real `car` (0.68-0.78) on `cctv`; no `bus`,
+  `train`, or `bench` rows are stored.
 - Live-view control verified after the v0.2.0 upgrade: LightNVR discovers
   `http://127.0.0.1:8000/onvif/ptz_service`; `GET
   /api/streams/v360/ptz/capabilities` returns `ptz_enabled=true`,

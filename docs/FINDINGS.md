@@ -825,6 +825,17 @@ Deployed pieces:
   `GetNodes`, `GetServices`, and `GetImagingSettings` all answer 200. The v360
   live tile now has the PTZ toggle; physical motor motion was not visually
   confirmed.
+- Detection improvement (2026-12-30): inspection of 12 h of detections showed
+  generic YOLO11n false positives on the stacked/night views: `cctv` stored
+  17,916 `bus` (avg 0.41), 4,105 `train` (avg 0.33), 3,925 `person` (avg 0.35,
+  mostly 0.03x0.06 boxes near the top edge), while `v360` stored 3 full-frame
+  `bench` boxes. Set both streams to `detection_threshold=0.5` and
+  `detection_object_filter='include'` on
+  `person,car,motorcycle,bicycle,truck,dog,cat` (backup
+  `/root/detection-tune-20261230232134`). Verified after restart: LightNVR logs
+  `Object filtering (include): 2 detections -> 1` while detectd returns raw
+  `car` + `bus`; newly stored rows are only the parked `car` at 0.68-0.78, with
+  no `bus`, `train`, `person`, or `bench` rows.
 - Guard update: `detect-annotate` refreshes every enabled stream with
   `record=1` and `detection_based_recording=1` (cctv and v360), and
   `record-watchdog` checks each stream's newest `recording_*.mp4`. Refreshing
