@@ -722,3 +722,52 @@ frame. Retrain on the new camera for final classes.
 
 Toshiba's RTC resets the clock to 2009 at boot, so `chrony` runs under runit
 (`/etc/sv/chronyd`) with internet from DHCP on eth0.
+
+## 29. Live view on the dual-lens camera: go2rtc fails, LightNVR native HLS works
+
+With LightNVR 0.51.3 on Toshiba, go2rtc could connect to the camera's RTSP
+streams but no browser consumed video from them:
+
+- WebRTC signaling and ICE succeeded (state `connected`), but the received
+  video track stayed `muted=true`, `readyState=0`, and the UI retried until it
+  gave up. Audio was not requested.
+- go2rtc HLS (`/go2rtc/api/stream.m3u8`) returned a playlist and
+  `hls/playlist.m3u8`, then `hls/init.mp4` / `hls/segment.m4s` returned 404
+  (`[hls] can't get init` / `can't get segment` in go2rtc.log).
+- MSE opened `/go2rtc/api/ws?src=cctv` and closed immediately.
+- The camera emits H264 High profile, level 5.1 (`yuvj420p`) on the main stream
+  and High level 3.1 on the sub stream. ONVIF `GetVideoEncoderConfigurations`
+  reports Main for both; an accepted `SetVideoEncoderConfiguration` asking for
+  Baseline (`GovLength=30`) is reported as Baseline by ONVIF, but ffprobe still
+  shows High level 5.1 on the wire.
+- go2rtc's WebRTC source fallback (`ffmpeg:<stream>#video=h264`) is only added
+  when LightNVR's registered codec is not `h264`; forcing the DB codec to
+  `unknown` made LightNVR re-detect `h264` and drop the fallback again.
+
+Fix: use LightNVR's own ffmpeg-based HLS writer instead of go2rtc for live
+view. `fix-liveview-native-hls.sh` sets `[go2rtc] force_native_hls = true` and
+`[web] webrtc_disabled = true` in `/etc/lightnvr/lightnvr.ini` and restarts
+LightNVR. The UI then requests `/hls/cctv/index.m3u8` (hls.js, badge
+`Fallback: HLS`); the HLS context opens the camera RTSP directly and serves
+MPEG-TS segments. Measured in headless Chrome: `videoWidth=2304`,
+`videoHeight=2592`, `readyState=4`, `paused=false`, `currentTime` advancing
+(12.81 -> 14.82 s over 2 s), and a screenshot showed both stacked views with
+the live detection overlay. Note that in this native-HLS path the UI always
+uses the main stream URL for tiles, so the sub stream is used for detection
+rather than preview.
+
+The same startup race from finding 17 also applies here: at 17:15:02 the
+detection thread started with `annotation_only=true`, but the continuous
+recording writer was registered only after the 5 s go2rtc settle wait, so the
+17:15:03 detection trigger created a duplicate `detection_*` clip that grew for
+374 s (19 MB). POST `/api/streams/cctv/refresh` stopped that clip and restarted
+the thread after the writer was up; no further detection clips were created.
+`install-detection-guards.sh` installs the persistent `detect-annotate` runit
+service (refreshes 30 s after each new LightNVR PID, using the API key in
+`/etc/lightnvr/detect-annotate.key`, mode 600) and the `record-watchdog` service
+from finding 21. A refresh briefly interrupts the continuous RTSP consumer; on
+Toshiba the recorder reconnected after 4 s and continued a new 30 s segment.
+
+Sub stream take: the sub stream is the same two stacked 16:9 views at
+640x720, not an independent second feed; keep it enabled for 1 Hz detection
+and low-resolution consumers, and record from the main stream.

@@ -565,7 +565,25 @@ Measured after applying:
   `GetStatus`, `GetNodes`; profiles `PROFILE_000`/`PROFILE_001` report PTZ and
   PTZ node `PTZNODE_000` supports continuous pan/tilt/zoom. Stream row has
   `ptz_enabled=1`, `is_onvif=1`, `onvif_port=8899`, `onvif_profile=PROFILE_000`.
-- UI: `http://192.168.1.100:3000` returns 200.
+- UI: `http://192.168.1.100:3000` returns 200. Live view works through
+  LightNVR's own HLS writer (`force_native_hls = true`, `webrtc_disabled =
+  true` in `/etc/lightnvr/lightnvr.ini`, applied by `fix-liveview-native-hls.sh`);
+  go2rtc WebRTC gave a muted track with no frames and go2rtc HLS returned 404
+  for init/segments (finding 29). Headless Chrome measured 2304x2592 video,
+  `readyState=4`, advancing `currentTime`, with the detection overlay drawn.
+- LightNVR upgraded from 0.50.1 to 0.51.3, which includes the playback
+  detection-limit fix (#1879 / PR #1880); `[detection] playback_limit = 200`
+  is set. Backup: `/root/lightnvr-upgrade-20261230163842`.
+- `install-detection-guards.sh` installed `/etc/sv/detect-annotate` (refresh
+  `cctv` 30 s after each LightNVR start so detection stays annotation-only and
+  writes no `detection_*` clips) and `/etc/sv/record-watchdog`. Verified a
+  refresh stopped a duplicate 374 s detection clip and the next detections
+  annotated the continuous recording without writing a new clip.
+- Sub stream: it carries the same two stacked views at 640x720, not an
+  independent second feed. Keep it for detection (`detection_url =
+  rtsp://127.0.0.1:8554/cctv_sub`); disabling it would force detection to decode
+  the 2304x2592 main stream. The native-HLS live UI tiles use the main stream
+  URL in both single and grid views.
 - `v380decoder` service and directory removed; ports 8999/8080 no longer
   listened on.
 - Detection model caveat: the repo's 11-class `v380-cctv` model was trained on
