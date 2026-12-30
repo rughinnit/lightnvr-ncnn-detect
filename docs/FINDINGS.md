@@ -789,21 +789,23 @@ The second Toshiba camera is a V360 Pro / FH8616 unit at `192.168.1.102`
 still shows zero open ports, no HTTP/RTSP/ONVIF, and ping replies, which is why
 the V380Decoder path could not work. The app works offline because it uses the
 proprietary PPCS protocol on the LAN; `rughinnit/v360-FH8616-ppcs2rtsp-decoder`
-release `v0.1.2` implements that LAN handshake natively.
+release `v0.2.0` implements that LAN handshake natively.
 
 Deployed pieces:
 
-- Binary `/opt/v360-rtsp/v360_rtsp_native` from the `v0.1.2` Linux x86_64
-  release, SHA-256 verified (`4d5d6813...90db`), no Rust toolchain installed on
-  the host (the earlier apt attempt was aborted before installation). The
-  `v0.1.2` update adds LED/IR/white-light HTTP endpoints; `GET /api/light`
-  returned `mode=3`, `ai_smart_light` after the upgrade. The previous `v0.1.1`
-  binary is backed up at `/root/v360-rtsp-v0.1.1-20261230205133`.
+- Binary `/opt/v360-rtsp/v360_rtsp_native` from the `v0.2.0` Linux x86_64
+  release, SHA-256 verified (`d5011477...e561`), no Rust toolchain installed on
+  the host (the earlier apt attempt was aborted before installation). `v0.2.0`
+  adds the native ONVIF server (Device/Media/PTZ/Imaging + WS-Discovery) and
+  full light controls; the previous `v0.1.2` binary is backed up at
+  `/root/v360-v020-20261230230153/v360_rtsp_native.v0.1.2`.
 - Config `/etc/v360-rtsp/v360_rtsp.json` (mode 600, owner `toshiba`) with the
   camera PPCS settings and `host=127.0.0.1`, `port=8556`, `path=/v360`,
-  `http_port=8080`, `audio=true`. Port 8554 is already go2rtc, and binding the
-  decoder to loopback avoids exposing its unauthenticated RTSP; its HTTP API on
-  8080 is blocked externally by the existing nftables portguard.
+  `http_port=8080`, `onvif_port=8000`, `onvif_ip=127.0.0.1`, `audio=true`. Port
+  8554 is already go2rtc, and binding the decoder RTSP to loopback avoids
+  exposing its unauthenticated stream. The decoder's HTTP API (8080), ONVIF
+  HTTP (8000), and WS-Discovery UDP 3702 are restricted to loopback by the
+  nftables `lightnvr_portguard` table; ONVIF advertises `profile_main`.
 - Runit service `/etc/sv/v360-rtsp` (log dir `/var/log/v360-rtsp`).
 - Decoder output measured with ffprobe: H264 Main 1280x720 @ 15 fps plus
   `pcm_alaw` 8000 Hz mono; `/api/status` shows about 15 fps and 0.38-0.44 Mbps.
@@ -813,6 +815,16 @@ Deployed pieces:
   30 s segments verified as H264 Main 1280x720 + AAC LC 8000 Hz mono. Detection
   runs on the same stream every 5 s; `cctv` stays at 1 s to keep load near 2.0
   on the two-core U5600.
+- Live-view control: stream row has `is_onvif=1`, `onvif_port=8000`,
+  `onvif_profile=profile_main`, `ptz_enabled=1`, `ptz_has_home=1`. LightNVR
+  discovers `http://127.0.0.1:8000/onvif/ptz_service`; `GET
+  /api/streams/v360/ptz/capabilities` reports pan/tilt, continuous/absolute/
+  relative moves and home; `POST /api/streams/v360/ptz/move` (`pan=0.15`) and
+  `POST /api/streams/v360/ptz/stop` return 200. ONVIF `GetProfiles`
+  (`profile_main`), `GetStreamUri` (`rtsp://127.0.0.1:8556/v360`), `GetStatus`,
+  `GetNodes`, `GetServices`, and `GetImagingSettings` all answer 200. The v360
+  live tile now has the PTZ toggle; physical motor motion was not visually
+  confirmed.
 - Guard update: `detect-annotate` refreshes every enabled stream with
   `record=1` and `detection_based_recording=1` (cctv and v360), and
   `record-watchdog` checks each stream's newest `recording_*.mp4`. Refreshing

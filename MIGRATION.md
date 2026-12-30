@@ -601,25 +601,30 @@ pool and internet via DHCP on `eth0`, and `hwclock --systohc` is run after sync.
 ## V360 Pro / FH8616 camera through PPCS -> RTSP decoder (Toshiba t210-antix)
 
 A second camera, a V360 Pro / FH8616 unit, is attached through
-`rughinnit/v360-FH8616-ppcs2rtsp-decoder` release `v0.1.2` because the camera
+`rughinnit/v360-FH8616-ppcs2rtsp-decoder` release `v0.2.0` because the camera
 exposes no RTSP/ONVIF service on its own: it only speaks proprietary PPCS over
 UDP 32108. The Linux x86_64 release binary (`sha256
-4d5d6813d529f2b27c840a2602c97251c669c7249a7da67d0ad672d403ab90db`) is installed
+d501147749ff1f96d3a817c41703d618630f1f7d37c2dbf6c960996b539fe561`) is installed
 at `/opt/v360-rtsp/v360_rtsp_native` and runs as a runit service
 `/etc/sv/v360-rtsp` under the `toshiba` user. `configure-v360-ppcs-camera.sh`
 reproduces the decoder install, config, LightNVR stream row and service.
-`v0.1.2` adds the camera LED/IR/white-light HTTP endpoints (`GET/POST
-/api/light`, `/api/led`, `/api/warn-led`); `GET /api/light` was verified after
-the upgrade (mode 3 `ai_smart_light`). The `v0.1.1` binary is kept at
-`/root/v360-rtsp-v0.1.1-20261230205133` for rollback.
+`v0.2.0` adds an ONVIF server (Device, Media, PTZ, Imaging, WS-Discovery), plus
+the LED/IR/white-light HTTP endpoints; the ONVIF profile is `profile_main`.
+`GET /api/light` was verified after the upgrade (mode 3 `ai_smart_light`). The
+previous `v0.1.2` binary is kept at
+`/root/v360-v020-20261230230153/v360_rtsp_native.v0.1.2` (and
+`/root/v360-rtsp-v0.1.2-20261230230153`) for rollback.
 
 - Camera IP: `192.168.1.102` (DHCP; the camera first appeared at `.104`, then
   the leases swapped with another device, so reserve `.102` in the router).
 - Camera PPCS: UDP `32108`; DID and device password are in
   `/etc/v360-rtsp/v360_rtsp.json` (mode 600, toshiba, not in git).
 - Decoder listeners: RTSP `127.0.0.1:8556/v360` (loopback only; go2rtc owns
-  `127.0.0.1:8554`), HTTP API `0.0.0.0:8080/api/status` (blocked from the LAN
-  by the existing nftables portguard). Decoder CPU was about 3-4% of one core.
+  `127.0.0.1:8554`), HTTP API `0.0.0.0:8080/api/status`, ONVIF HTTP
+  `0.0.0.0:8000/onvif/device_service`, WS-Discovery UDP `3702`; the nftables
+  `lightnvr_portguard` table blocks TCP 8000/8080/8999 and UDP 3702 on
+  non-loopback interfaces, so only local LightNVR reaches them. Decoder CPU was
+  about 3-4% of one core.
 - Decoder output: H264 Main 1280x720 @ 15 fps, G.711A (PCMA) 8 kHz mono audio.
 - LightNVR stream `v360`: `url = rtsp://127.0.0.1:8556/v360`,
   `go2rtc_source_override = ffmpeg:rtsp://127.0.0.1:8556/v360#video=copy#audio=aac`,
@@ -627,7 +632,8 @@ the upgrade (mode 3 `ai_smart_light`). The `v0.1.1` binary is kept at
   `height=720`, `fps=15`, `record=1`, `record_audio=1`, `segment_duration=30`,
   `detection_based_recording=1`, `detection_threshold=0.25`,
   `detection_interval=5` (kept slower than `cctv`'s 1 s so two cameras do not
-  saturate the two U9 cores), `is_onvif=0`, `ptz_enabled=0`,
+  saturate the two U9 cores), `is_onvif=1`, `onvif_port=8000`,
+  `onvif_profile=profile_main`, `ptz_enabled=1`, `ptz_has_home=1`,
   `max_storage_mb=50000`. The existing `cctv` cap is also 50000 so both streams
   together stay under 85% of the 117 GB disk.
 - The go2rtc `ffmpeg` source copies video and transcodes G.711A to AAC; this
@@ -642,6 +648,15 @@ the upgrade (mode 3 `ai_smart_light`). The `v0.1.1` binary is kept at
   start; refresh of the override stream restarts go2rtc briefly, so recording
   resumes after a few seconds. Load with both cameras is around 2.0-2.6 on the
   two-core U5600.
+- Live-view control verified after the v0.2.0 upgrade: LightNVR discovers
+  `http://127.0.0.1:8000/onvif/ptz_service`; `GET
+  /api/streams/v360/ptz/capabilities` returns `ptz_enabled=true`,
+  `has_pan_tilt=true`, continuous/absolute/relative/home supported, and
+  `POST /api/streams/v360/ptz/move` (`pan=0.15`) plus `POST .../ptz/stop`
+  return 200 through LightNVR; ONVIF `GetProfiles`, `GetStreamUri`, `GetStatus`,
+  `GetNodes`, `GetServices`, and `GetImagingSettings` answer 200. The v360
+  tile now has the PTZ toggle in the live view UI; the camera pan/tilt motor
+  response itself was not visually confirmed.
 
 The camera's own SD-card `.appcfg` RTSP/ONVIF unlock (QianNiao FH8616 research)
 is an alternative, but this deployment uses the PPCS decoder so it does not

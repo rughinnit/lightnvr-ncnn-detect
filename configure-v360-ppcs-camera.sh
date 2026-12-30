@@ -13,8 +13,10 @@
 #     --camera-ip 192.168.1.102 --camera-port 32108 \
 #     --password-file /root/v360-password --did CFEOA-XXXXXX-XXXXX
 #
-# Do not commit the password. Keep RTSP and the unauthenticated HTTP API on
-# loopback or behind the nftables port guard; the decoder has no RTSP auth.
+# Do not commit the password. Keep RTSP and the unauthenticated HTTP/ONVIF APIs
+# on loopback or behind the nftables port guard; the decoder has no auth.
+# v0.2.0 includes an ONVIF server on 8000; LightNVR uses it for live-view PTZ
+# and imaging controls (profile_main).
 set -eu
 
 NVR_USER=toshiba
@@ -29,11 +31,13 @@ RTSP_HOST=127.0.0.1
 RTSP_PORT=8556
 RTSP_PATH=/v360
 HTTP_PORT=8080
+ONVIF_PORT=8000
+ONVIF_IP=127.0.0.1
 AUDIO=1
 DETECT_INTERVAL=5
 THRESHOLD=0.25
 MAX_STORAGE_MB=50000
-RELEASE_TAG=v0.1.2
+RELEASE_TAG=v0.2.0
 DECODER_REPO=rughinnit/v360-FH8616-ppcs2rtsp-decoder
 DB=/var/lib/lightnvr/data/database/lightnvr.db
 LIGHTNVR_URL="http://localhost:9001/api/v1/detect"
@@ -54,6 +58,8 @@ while [ $# -gt 0 ]; do
         --rtsp-port) RTSP_PORT=$2; shift 2 ;;
         --rtsp-path) RTSP_PATH=$2; shift 2 ;;
         --http-port) HTTP_PORT=$2; shift 2 ;;
+        --onvif-port) ONVIF_PORT=$2; shift 2 ;;
+        --onvif-ip) ONVIF_IP=$2; shift 2 ;;
         --no-audio) AUDIO=0; shift ;;
         --detect-interval) DETECT_INTERVAL=$2; shift 2 ;;
         --threshold) THRESHOLD=$2; shift 2 ;;
@@ -96,7 +102,8 @@ install -m 755 "$TMP/v360_rtsp_native" /opt/v360-rtsp/v360_rtsp_native
 echo "== writing decoder config =="
 PASSWORD="$PASSWORD" CAMERA_IP="$CAMERA_IP" CAMERA_PORT="$CAMERA_PORT" DID="$DID" \
 RESOLUTION="$RESOLUTION" RTSP_HOST="$RTSP_HOST" RTSP_PORT="$RTSP_PORT" \
-RTSP_PATH="$RTSP_PATH" HTTP_PORT="$HTTP_PORT" AUDIO="$AUDIO" \
+RTSP_PATH="$RTSP_PATH" HTTP_PORT="$HTTP_PORT" ONVIF_PORT="$ONVIF_PORT" \
+ONVIF_IP="$ONVIF_IP" AUDIO="$AUDIO" \
 python3 - <<'PY'
 import json, os
 e = os.environ
@@ -110,6 +117,8 @@ cfg = {
     "port": int(e['RTSP_PORT']),
     "path": e['RTSP_PATH'],
     "http_port": int(e['HTTP_PORT']),
+    "onvif_port": int(e['ONVIF_PORT']),
+    "onvif_ip": e['ONVIF_IP'],
     "audio": e['AUDIO'] == '1',
 }
 with open('/etc/v360-rtsp/v360_rtsp.json', 'w', encoding='utf-8') as fh:
@@ -147,7 +156,7 @@ sv down /etc/service/lightnvr 2>/dev/null || true
 sleep 2
 STREAM="$STREAM" CAMERA_IP="$CAMERA_IP" CAMERA_PORT="$CAMERA_PORT" \
 RESOLUTION="$RESOLUTION" RTSP_HOST="$RTSP_HOST" RTSP_PORT="$RTSP_PORT" \
-RTSP_PATH="$RTSP_PATH" DETECT_INTERVAL="$DETECT_INTERVAL" \
+RTSP_PATH="$RTSP_PATH" ONVIF_PORT="$ONVIF_PORT" DETECT_INTERVAL="$DETECT_INTERVAL" \
 THRESHOLD="$THRESHOLD" MAX_STORAGE_MB="$MAX_STORAGE_MB" DB="$DB" \
 LIGHTNVR_URL="$LIGHTNVR_URL" python3 - <<'PY'
 import os, sqlite3, uuid
@@ -187,22 +196,22 @@ or_default('detection_interval', int(e['DETECT_INTERVAL']))
 or_default('pre_detection_buffer', 10)
 or_default('post_detection_buffer', 30)
 or_default('protocol', 0)
-or_default('is_onvif', 0)
+or_default('is_onvif', 1)
 or_default('record_audio', 1)
 or_default('detection_api_url', e['LIGHTNVR_URL'])
 or_default('backchannel_enabled', 0)
 or_default('retention_days', -1)
 or_default('detection_retention_days', 90)
 or_default('max_storage_mb', int(e['MAX_STORAGE_MB']))
-or_default('ptz_enabled', 0)
+or_default('ptz_enabled', 1)
 or_default('ptz_max_x', 0)
 or_default('ptz_max_y', 0)
 or_default('ptz_max_z', 0)
-or_default('ptz_has_home', 0)
+or_default('ptz_has_home', 1)
 or_default('onvif_username', '')
 or_default('onvif_password', '')
-or_default('onvif_profile', '')
-or_default('onvif_port', 0)
+or_default('onvif_profile', 'profile_main')
+or_default('onvif_port', int(e['ONVIF_PORT']))
 or_default('detection_object_filter', 'none')
 or_default('detection_object_filter_list', '')
 or_default('sub_stream_url', '')
@@ -220,12 +229,14 @@ else:
     cur.execute("update streams set  url=?, width=?, height=?, fps=?, codec=?, record=?, record_audio=?, "
                 "segment_duration=?, detection_based_recording=?, detection_model=?, detection_threshold=?, "
                 "detection_interval=?, detection_url=?, sub_stream_url=?, go2rtc_source_override=?, "
-                "is_onvif=0, onvif_port=0, onvif_profile=?, onvif_username=?, onvif_password=?, ptz_enabled=0, "
+                "is_onvif=1, onvif_port=?, onvif_profile='profile_main', onvif_username='', onvif_password='', "
+                "ptz_enabled=1, ptz_has_home=1, "
                 "max_storage_mb=?, enabled=1, streaming_enabled=1 where name=?",
                 (rtsp_url, 1280, 720, 15, 'h264', 1, 1, 30, 1, 'api-detection', float(e['THRESHOLD']),
-                 int(e['DETECT_INTERVAL']), detect_url, '', override, '', '', '', int(e['MAX_STORAGE_MB']), stream))
+                 int(e['DETECT_INTERVAL']), detect_url, '', override, int(e['ONVIF_PORT']),
+                 int(e['MAX_STORAGE_MB']), stream))
 con.commit()
-for r in cur.execute("select id,name,url,detection_url,detection_interval,max_storage_mb,go2rtc_source_override from streams where name=?", (stream,)):
+for r in cur.execute("select id,name,url,detection_url,detection_interval,max_storage_mb,is_onvif,onvif_port,onvif_profile,ptz_enabled,go2rtc_source_override from streams where name=?", (stream,)):
     print('STREAM', tuple(r))
 con.close()
 PY

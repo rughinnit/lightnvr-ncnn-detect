@@ -22,7 +22,7 @@ NanoDet-m, and needs no Python packages at runtime.
 | `build.sh` | clones ncnn at the pinned commit, builds it SSE2-only, compiles the worker and the benchmark |
 | `fetch-models.sh` | downloads the models (NanoDet-m, NanoDet-Plus-m-416, YOLO11n, v380-cctv) and test image, verifies sha256 |
 | `configure-onvif-camera.sh` | configures LightNVR for a native ONVIF/RTSP camera (main + sub streams, audio, ONVIF/PTZ), optionally removes V380Decoder |
-| `configure-v360-ppcs-camera.sh` | deploys the native V360/FH8616 PPCS-to-RTSP decoder release and adds the LightNVR stream (audio transcoded to AAC through go2rtc) |
+| `configure-v360-ppcs-camera.sh` | deploys the native V360/FH8616 PPCS-to-RTSP decoder release (with ONVIF/PTZ) and adds the LightNVR stream (audio transcoded to AAC through go2rtc) |
 | `fix-liveview-native-hls.sh` | switches LightNVR live view to its own HLS writer (`force_native_hls`, `webrtc_disabled`) when go2rtc cannot forward the camera H264 |
 | `install-detection-guards.sh` | installs runit guards that restore annotation-only detection after each LightNVR start and restart LightNVR if continuous recording stalls |
 | `nanodet_worker.cpp` | persistent worker: one JPEG per stdin line, one JSON line out (letterbox, DFL/NMS decode); supports `nanodet`, `nanodet_raw`, `nanodet_plus`, `yolo11` and the fine-tuned 11-class `v380-cctv` graph |
