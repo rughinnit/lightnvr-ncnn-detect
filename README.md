@@ -20,7 +20,8 @@ NanoDet-m, and needs no Python packages at runtime.
 | Path | Purpose |
 | --- | --- |
 | `build.sh` | clones ncnn at the pinned commit, builds it SSE2-only, compiles the worker and the benchmark |
-| `fetch-models.sh` | downloads the models (NanoDet-m, NanoDet-Plus-m-416, YOLO11n) and test image, verifies sha256 |
+| `fetch-models.sh` | downloads the models (NanoDet-m, NanoDet-Plus-m-416, YOLO11n, v380-cctv) and test image, verifies sha256 |
+| `configure-onvif-camera.sh` | configures LightNVR for a native ONVIF/RTSP camera (main + sub streams, audio, ONVIF/PTZ), optionally removes V380Decoder |
 | `nanodet_worker.cpp` | persistent worker: one JPEG per stdin line, one JSON line out (letterbox, DFL/NMS decode); supports `nanodet`, `nanodet_raw`, `nanodet_plus`, `yolo11` and the fine-tuned 11-class `v380-cctv` graph |
 | `detectd.py` | HTTP service on 127.0.0.1:9001: multipart parsing, class filter, worker supervision, multi-model merge |
 | `bench_det.cpp` | forward-pass timing harness |
@@ -37,6 +38,10 @@ NanoDet-m, and needs no Python packages at runtime.
 python3 detectd.py          # YOLO11n at 640 (default)
 DETECTD_MODEL=v380-cctv:416 python3 detectd.py
 ```
+
+For a camera with native RTSP and ONVIF (no V380Decoder), use
+`configure-onvif-camera.sh` after the services are installed; it points
+LightNVR at the camera main/sub streams and removes the decoder service:
 
 `DETECTD_MODEL` takes one model or a comma-separated list of
 `<kind>[:size][@min_conf]` specs (`v380-cctv`, `nanodet`, `nanodet_raw`,

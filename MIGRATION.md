@@ -493,3 +493,73 @@ running binary is therefore a local build of tag v0.51.1:
 
 Verified after install: a 31 s segment returns 81/81 detections covering +0 to
 +31 s; a 300 s window returns 592/592 (120 KB JSON).
+
+## Native ONVIF/RTSP dual-lens camera (Toshiba t210-antix)
+
+The Toshiba node (`toshiba@192.168.1.100`, antiX, LightNVR 0.50.1, Intel
+Pentium U5600) uses a different camera from axioo: a single ONVIF device at
+`192.168.1.103` with two lenses (one fixed, one PTZ) combined into one stacked
+video frame. The old V380 camera and V380Decoder are removed; the camera speaks
+RTSP and ONVIF directly.
+
+Measured device facts:
+
+| Item | Value |
+| --- | --- |
+| ONVIF | TCP `8899`; `/onvif/device_service`, `/onvif/media_service`, `/onvif/media2_service`, `/onvif/ptz_service`, `/onvif/image_service`, `/onvif/event_service` |
+| RTSP | TCP `554`; main `rtsp://192.168.1.103:554/live/ch00_0`, sub `rtsp://192.168.1.103:554/live/ch00_1` |
+| ONVIF identity | manufacturer `macro-video-soft`, model `IPCamera`, firmware `2.4`, ONVIF 17.12 |
+| Profiles | `PROFILE_000` 2304x2592 H264; `PROFILE_001` 640x720 H264 |
+| Layout | one video source; the frame is two 16:9 views stacked vertically (two 2304x1296 for main, two 640x360 for sub) |
+| Audio | AAC 8 kHz mono in both streams (no transcoding needed) |
+| Auth | ONVIF and RTSP answered without credentials on the camera LAN |
+
+Native pipeline:
+
+```sh
+sudo sh configure-onvif-camera.sh \
+  --user toshiba \
+  --main-rtsp rtsp://192.168.1.103:554/live/ch00_0 \
+  --sub-rtsp  rtsp://192.168.1.103:554/live/ch00_1 \
+  --onvif-port 8899 --onvif-profile PROFILE_000 \
+  --width 2304 --height 2592 --fps 15 \
+  --remove-v380decoder
+```
+
+The script backs up the DB and go2rtc config under `/root/onvif-camera-*`,
+stops and removes `v380decoder`, updates the `cctv` stream row, and restarts
+LightNVR. LightNVR generates two go2rtc streams from the row:
+
+```
+cctv:     rtsp://192.168.1.103:554/live/ch00_0#transport=tcp#timeout=30
+cctv_sub: rtsp://192.168.1.103:554/live/ch00_1#transport=tcp#timeout=30
+```
+
+Stream row key values: `url` = main, `sub_stream_url` = sub, `detection_url` =
+`rtsp://127.0.0.1:8554/cctv_sub`, `width=2304`, `height=2592`, `fps=15`,
+`record=1`, `record_audio=1`, `segment_duration=30`,
+`detection_based_recording=1`, `detection_model=api-detection`,
+`detection_threshold=0.25`, `detection_interval=1`, `is_onvif=1`,
+`onvif_port=8899`, `onvif_profile=PROFILE_000`, `ptz_enabled=1`,
+`backchannel_enabled=0`, and `max_storage_mb` = 85% of `/var/lib/lightnvr`.
+Detection uses `cctv_sub` so it samples both views at 1 Hz without decoding the
+6 MP main stream.
+
+Measured after applying:
+
+- Main recording: 30 s MP4 segments contain H264 **2304x2592 @ 15 fps** plus
+  AAC **8000 Hz mono**, ~770 KB per 30 s segment on the test view; continuous
+  recording is active and `annotation_only=true` so detection annotates the
+  continuous recording rather than writing separate clips.
+- Detection: sub stream connected at 640x720, calls every ~1 s (log timestamps
+  one second apart), worker `v380-cctv:416` around 205-239 ms per request.
+- UI: `http://192.168.1.100:3000` returns 200.
+- `v380decoder` service and directory removed; ports 8999/8080 no longer
+  listened on.
+- Detection model caveat: `v380-cctv` is the 11-class model trained on axioo's
+  old outdoor fixed view. It produces no detections on the current indoor test
+  view (shelf/wall); retrain on frames from this camera for production accuracy.
+
+Host time on this laptop is reset by a dead RTC (`Jan 1 2009` at boot); `chrony`
+is installed as a runit service `/etc/sv/chronyd` with the default Debian NTP
+pool and internet via DHCP on `eth0`, and `hwclock --systohc` is run after sync.

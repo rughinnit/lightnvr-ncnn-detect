@@ -696,3 +696,28 @@ Model files on the node are `models/v380-cctv.ncnn.param` and `.bin`; the
 previous model files and worker are kept as `*.bak.<timestamp>`. Weights are
 published on `rughinnit/v380-cctv`; hashes are in `MANIFEST.md` and
 `fetch-models.sh`.
+
+## 28. Native ONVIF/RTSP dual-lens camera replaces V380Decoder on Toshiba
+
+The second node (`t210-antix`, Toshiba, LightNVR 0.50.1) got a macro-video-soft
+IPCamera at `192.168.1.103` with native RTSP/ONVIF and no V380Decoder. The unit
+contains two lenses (one fixed, one PTZ) but exposes one combined video source:
+RTSP main `192.168.1.103:554/live/ch00_0` is 2304x2592 at 15 fps H264+AAC, and
+sub `/live/ch00_1` is 640x720 at 15 fps; each frame is two 16:9 views stacked
+vertically. ONVIF runs on TCP 8899 with standard service paths
+(`/onvif/device_service`, `/onvif/media_service`, `/onvif/ptz_service`, ...),
+two profiles (`PROFILE_000` main, `PROFILE_001` sub) and no authentication on
+the camera LAN. The old V380 camera/decoder was removed.
+
+LightNVR configuration via `configure-onvif-camera.sh`: stream `cctv` uses the
+main RTSP URL for 30 s continuous recording with audio, `sub_stream_url` uses
+the sub RTSP URL, and `detection_url = rtsp://127.0.0.1:8554/cctv_sub` keeps
+detection at 1 Hz on the smaller combined stream while recording stays full
+resolution. The generated go2rtc config contains `cctv` and `cctv_sub`.
+Verified: 30 s segment H264 2304x2592 + AAC 8 kHz mono, worker call ~205-239 ms
+per 640x720 frame, UI 200. The repo's `v380-cctv:416` model is still trained on
+the old axioo viewpoint and detects nothing on the current shelf test view;
+retrain on the new camera for production classes.
+
+Toshiba's RTC resets the clock to 2009 at boot, so `chrony` runs under runit
+(`/etc/sv/chronyd`) with internet from DHCP on eth0.
