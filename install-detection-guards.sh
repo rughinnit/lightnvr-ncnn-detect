@@ -65,24 +65,28 @@ mkdir -p /etc/sv/detect-annotate /etc/sv/record-watchdog
 
 cat > /etc/sv/detect-annotate/run <<'EOF'
 #!/bin/sh
-# Re-enter annotation-only detection 30 s after each LightNVR start.
+# Re-enter annotation-only detection 30 s after each LightNVR start for every
+# enabled stream that records continuously and runs detection.
 exec 2>&1
+DB=/var/lib/lightnvr/data/database/lightnvr.db
 KEY_FILE=/etc/lightnvr/detect-annotate.key
-STREAM=cctv
 last=""
 while true; do
     pid=$(sv status /etc/service/lightnvr 2>/dev/null | sed -n 's/.*lightnvr: (pid \([0-9][0-9]*\)).*/\1/p')
     if [ -n "$pid" ] && [ "$pid" != "$last" ]; then
         sleep 30
         pid2=$(sv status /etc/service/lightnvr 2>/dev/null | sed -n 's/.*lightnvr: (pid \([0-9][0-9]*\)).*/\1/p')
-        if [ -n "$pid2" ] && [ "$pid2" = "$pid" ] && [ -s "$KEY_FILE" ]; then
-            if curl -fsS --max-time 15 -X POST \
-                -H "X-API-Key: $(cat "$KEY_FILE")" \
-                "http://127.0.0.1:3000/api/streams/$STREAM/refresh" >/dev/null 2>&1; then
-                echo "$(date '+%F %T') refreshed $STREAM after lightnvr pid $pid start"
-            else
-                echo "$(date '+%F %T') refresh failed for $STREAM (lightnvr pid $pid)"
-            fi
+        if [ -n "$pid2" ] && [ "$pid2" = "$pid" ] && [ -s "$KEY_FILE" ] && [ -f "$DB" ]; then
+            streams=$(sqlite3 "$DB" "select name from streams where enabled=1 and record=1 and detection_based_recording=1 order by name;" 2>/dev/null || true)
+            for STREAM in $streams; do
+                if curl -fsS --max-time 15 -X POST \
+                    -H "X-API-Key: $(cat "$KEY_FILE")" \
+                    "http://127.0.0.1:3000/api/streams/$STREAM/refresh" >/dev/null 2>&1; then
+                    echo "$(date '+%F %T') refreshed $STREAM after lightnvr pid $pid start"
+                else
+                    echo "$(date '+%F %T') refresh failed for $STREAM (lightnvr pid $pid)"
+                fi
+            done
         fi
         last=$pid
     fi
@@ -93,25 +97,31 @@ chmod 755 /etc/sv/detect-annotate/run
 
 cat > /etc/sv/record-watchdog/run <<'EOF'
 #!/bin/sh
-# Restart LightNVR when continuous recording has not written a segment for
-# more than 180 s, at most once per 10 minutes.
+# Restart LightNVR when a continuously recording stream has not written a
+# segment for more than 180 s, at most once per 10 minutes.
 exec 2>&1
 DB=/var/lib/lightnvr/data/database/lightnvr.db
-REC_DIR=/var/lib/lightnvr/data/recordings/mp4/cctv
+REC_ROOT=/var/lib/lightnvr/data/recordings/mp4
 STAMP=/run/record-watchdog.last-restart
 while true; do
     sleep 60
-    rec=$(sqlite3 "$DB" "select record from streams where name='cctv';" 2>/dev/null || true)
-    [ "$rec" = "1" ] || continue
-    newest=$(find "$REC_DIR" -type f -name 'recording_*.mp4' -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
-    [ -n "$newest" ] || continue
+    streams=$(sqlite3 "$DB" "select name from streams where enabled=1 and record=1 order by name;" 2>/dev/null || true)
+    [ -n "$streams" ] || continue
     now=$(date +%s)
-    age=$(( now - ${newest%.*} ))
-    if [ "$age" -gt 180 ]; then
+    stale=""
+    for STREAM in $streams; do
+        newest=$(find "$REC_ROOT/$STREAM" -type f -name 'recording_*.mp4' -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
+        [ -n "$newest" ] || continue
+        age=$(( now - ${newest%.*} ))
+        if [ "$age" -gt 180 ]; then
+            stale="$stale $STREAM:${age}s"
+        fi
+    done
+    if [ -n "$stale" ]; then
         last=0
         [ -f "$STAMP" ] && last=$(cat "$STAMP" 2>/dev/null || echo 0)
         if [ $(( now - last )) -ge 600 ]; then
-            echo "$(date '+%F %T') newest continuous segment is ${age}s old, restarting lightnvr"
+            echo "$(date '+%F %T') newest continuous segment stale:${stale}, restarting lightnvr"
             echo "$now" > "$STAMP"
             sv restart /etc/service/lightnvr
         fi

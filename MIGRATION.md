@@ -575,11 +575,13 @@ Measured after applying:
   detection-limit fix (#1879 / PR #1880); `[detection] playback_limit = 0`
   (unlimited rows for bounded start/end playback queries; live queries keep
   the 20-row cap). Backup: `/root/lightnvr-upgrade-20261230163842`.
-- `install-detection-guards.sh` installed `/etc/sv/detect-annotate` (refresh
-  `cctv` 30 s after each LightNVR start so detection stays annotation-only and
-  writes no `detection_*` clips) and `/etc/sv/record-watchdog`. Verified a
-  refresh stopped a duplicate 374 s detection clip and the next detections
-  annotated the continuous recording without writing a new clip.
+- `install-detection-guards.sh` installed `/etc/sv/detect-annotate` (refreshes
+  every enabled stream with `record=1` and `detection_based_recording=1` 30 s
+  after each LightNVR start so detection stays annotation-only and writes no
+  `detection_*` clips; currently `cctv` and `v360`) and `/etc/sv/record-watchdog`
+  (checks each recording stream). Verified a refresh stopped a duplicate
+  detection clip and the next detections annotated the continuous recording
+  without writing a new clip.
 - Sub stream: it carries the same two stacked views at 640x720, not an
   independent second feed. Keep it for detection (`detection_url =
   rtsp://127.0.0.1:8554/cctv_sub`); disabling it would force detection to decode
@@ -595,3 +597,48 @@ Measured after applying:
 Host time on this laptop is reset by a dead RTC (`Jan 1 2009` at boot); `chrony`
 is installed as a runit service `/etc/sv/chronyd` with the default Debian NTP
 pool and internet via DHCP on `eth0`, and `hwclock --systohc` is run after sync.
+
+## V360 Pro / FH8616 camera through PPCS -> RTSP decoder (Toshiba t210-antix)
+
+A second camera, a V360 Pro / FH8616 unit, is attached through
+`rughinnit/v360-FH8616-ppcs2rtsp-decoder` release `v0.1.1` because the camera
+exposes no RTSP/ONVIF service on its own: it only speaks proprietary PPCS over
+UDP 32108. The Linux x86_64 release binary (`sha256
+0a283016329af1a46fae50d177e87ff808def229b80db923669ec8c1e7ad8094`) is installed
+at `/opt/v360-rtsp/v360_rtsp_native` and runs as a runit service
+`/etc/sv/v360-rtsp` under the `toshiba` user. `configure-v360-ppcs-camera.sh`
+reproduces the decoder install, config, LightNVR stream row and service.
+
+- Camera IP: `192.168.1.102` (DHCP; the camera first appeared at `.104`, then
+  the leases swapped with another device, so reserve `.102` in the router).
+- Camera PPCS: UDP `32108`; DID and device password are in
+  `/etc/v360-rtsp/v360_rtsp.json` (mode 600, toshiba, not in git).
+- Decoder listeners: RTSP `127.0.0.1:8556/v360` (loopback only; go2rtc owns
+  `127.0.0.1:8554`), HTTP API `0.0.0.0:8080/api/status` (blocked from the LAN
+  by the existing nftables portguard). Decoder CPU was about 3-4% of one core.
+- Decoder output: H264 Main 1280x720 @ 15 fps, G.711A (PCMA) 8 kHz mono audio.
+- LightNVR stream `v360`: `url = rtsp://127.0.0.1:8556/v360`,
+  `go2rtc_source_override = ffmpeg:rtsp://127.0.0.1:8556/v360#video=copy#audio=aac`,
+  `detection_url = rtsp://127.0.0.1:8554/v360` (go2rtc), `width=1280`,
+  `height=720`, `fps=15`, `record=1`, `record_audio=1`, `segment_duration=30`,
+  `detection_based_recording=1`, `detection_threshold=0.25`,
+  `detection_interval=5` (kept slower than `cctv`'s 1 s so two cameras do not
+  saturate the two U9 cores), `is_onvif=0`, `ptz_enabled=0`,
+  `max_storage_mb=50000`. The existing `cctv` cap is also 50000 so both streams
+  together stay under 85% of the 117 GB disk.
+- The go2rtc `ffmpeg` source copies video and transcodes G.711A to AAC; this
+  avoids the FAAC/`AVERROR_EOF` recording corruption from finding 16. One extra
+  ffmpeg process uses about 5% of one core.
+- Verified: 30 s MP4 segments contain H264 Main 1280x720 plus AAC LC 8000 Hz
+  mono; `v360` and `cctv` both show `Running` in `/api/streams`; LightNVR live
+  view plays both in one headless Chrome session at 2304x2592 and 1280x720 with
+  `readyState=4` and advancing `currentTime`; the v360 detector worker is called
+  every 5 s (~0.7-0.8 s inference) and returns no COCO objects for the current
+  dark IR view. `detect-annotate` refreshes both streams 30 s after a LightNVR
+  start; refresh of the override stream restarts go2rtc briefly, so recording
+  resumes after a few seconds. Load with both cameras is around 2.0-2.6 on the
+  two-core U5600.
+
+The camera's own SD-card `.appcfg` RTSP/ONVIF unlock (QianNiao FH8616 research)
+is an alternative, but this deployment uses the PPCS decoder so it does not
+depend on the camera's SD-card configuration.

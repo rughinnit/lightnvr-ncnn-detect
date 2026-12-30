@@ -134,6 +134,11 @@ phone meets it there. Nothing accepts inbound connections, so the device cannot
 feed a local NVR and no decoder can help. The related V380 units do expose RTSP
 through `V380Decoder` and behave normally.
 
+Follow-up (finding 30): zero inbound TCP ports remains true, but the camera does
+answer its proprietary PPCS protocol on UDP 32108 on the LAN, and a native
+PPCS-to-RTSP decoder can bridge it without the cloud or phone app. The failure
+above was specific to V380-protocol decoders.
+
 ## 7. Throughput on these CPUs
 
 | Model | T6400 2.0 GHz | U5600 1.33 GHz |
@@ -776,3 +781,41 @@ Toshiba the recorder reconnected after 4 s and continued a new 30 s segment.
 Sub stream take: the sub stream is the same two stacked 16:9 views at
 640x720, not an independent second feed; keep it enabled for 1 Hz detection
 and low-resolution consumers, and record from the main stream.
+
+## 30. V360 Pro / FH8616 over local PPCS UDP 32108 into LightNVR
+
+The second Toshiba camera is a V360 Pro / FH8616 unit at `192.168.1.102`
+(previously `.104` before DHCP swapped leases). A full TCP scan of the camera
+still shows zero open ports, no HTTP/RTSP/ONVIF, and ping replies, which is why
+the V380Decoder path could not work. The app works offline because it uses the
+proprietary PPCS protocol on the LAN; `rughinnit/v360-FH8616-ppcs2rtsp-decoder`
+release `v0.1.1` implements that LAN handshake natively.
+
+Deployed pieces:
+
+- Binary `/opt/v360-rtsp/v360_rtsp_native` from the `v0.1.1` Linux x86_64
+  release, SHA-256 verified (`0a283016...8094`), no Rust toolchain installed on
+  the host (the earlier apt attempt was aborted before installation).
+- Config `/etc/v360-rtsp/v360_rtsp.json` (mode 600, owner `toshiba`) with the
+  camera PPCS settings and `host=127.0.0.1`, `port=8556`, `path=/v360`,
+  `http_port=8080`, `audio=true`. Port 8554 is already go2rtc, and binding the
+  decoder to loopback avoids exposing its unauthenticated RTSP; its HTTP API on
+  8080 is blocked externally by the existing nftables portguard.
+- Runit service `/etc/sv/v360-rtsp` (log dir `/var/log/v360-rtsp`).
+- Decoder output measured with ffprobe: H264 Main 1280x720 @ 15 fps plus
+  `pcm_alaw` 8000 Hz mono; `/api/status` shows about 15 fps and 0.38-0.44 Mbps.
+- LightNVR stream `v360` uses `go2rtc_source_override =
+  ffmpeg:rtsp://127.0.0.1:8556/v360#video=copy#audio=aac`, so go2rtc copies
+  video and transcodes PCMA to AAC (one ffmpeg process, about 5% CPU); recording
+  30 s segments verified as H264 Main 1280x720 + AAC LC 8000 Hz mono. Detection
+  runs on the same stream every 5 s; `cctv` stays at 1 s to keep load near 2.0
+  on the two-core U5600.
+- Guard update: `detect-annotate` refreshes every enabled stream with
+  `record=1` and `detection_based_recording=1` (cctv and v360), and
+  `record-watchdog` checks each stream's newest `recording_*.mp4`. Refreshing
+  the override stream restarts go2rtc briefly because its source is
+  YAML-defined; recordings resume after a few seconds.
+- Live UI verified in headless Chrome with both streams: cctv 2304x2592 and
+  v360 1280x720, both `readyState=4`, `paused=false`, advancing `currentTime`,
+  screenshot shows both tiles. The current v360 scene is night-vision (grey)
+  and returns no COCO detections, but requests reach detectd every 5 s.
