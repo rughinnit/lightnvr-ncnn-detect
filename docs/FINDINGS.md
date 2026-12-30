@@ -789,13 +789,16 @@ The second Toshiba camera is a V360 Pro / FH8616 unit at `192.168.1.102`
 still shows zero open ports, no HTTP/RTSP/ONVIF, and ping replies, which is why
 the V380Decoder path could not work. The app works offline because it uses the
 proprietary PPCS protocol on the LAN; `rughinnit/v360-FH8616-ppcs2rtsp-decoder`
-release `v0.1.1` implements that LAN handshake natively.
+release `v0.1.2` implements that LAN handshake natively.
 
 Deployed pieces:
 
-- Binary `/opt/v360-rtsp/v360_rtsp_native` from the `v0.1.1` Linux x86_64
-  release, SHA-256 verified (`0a283016...8094`), no Rust toolchain installed on
-  the host (the earlier apt attempt was aborted before installation).
+- Binary `/opt/v360-rtsp/v360_rtsp_native` from the `v0.1.2` Linux x86_64
+  release, SHA-256 verified (`4d5d6813...90db`), no Rust toolchain installed on
+  the host (the earlier apt attempt was aborted before installation). The
+  `v0.1.2` update adds LED/IR/white-light HTTP endpoints; `GET /api/light`
+  returned `mode=3`, `ai_smart_light` after the upgrade. The previous `v0.1.1`
+  binary is backed up at `/root/v360-rtsp-v0.1.1-20261230205133`.
 - Config `/etc/v360-rtsp/v360_rtsp.json` (mode 600, owner `toshiba`) with the
   camera PPCS settings and `host=127.0.0.1`, `port=8556`, `path=/v360`,
   `http_port=8080`, `audio=true`. Port 8554 is already go2rtc, and binding the

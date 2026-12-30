@@ -601,13 +601,17 @@ pool and internet via DHCP on `eth0`, and `hwclock --systohc` is run after sync.
 ## V360 Pro / FH8616 camera through PPCS -> RTSP decoder (Toshiba t210-antix)
 
 A second camera, a V360 Pro / FH8616 unit, is attached through
-`rughinnit/v360-FH8616-ppcs2rtsp-decoder` release `v0.1.1` because the camera
+`rughinnit/v360-FH8616-ppcs2rtsp-decoder` release `v0.1.2` because the camera
 exposes no RTSP/ONVIF service on its own: it only speaks proprietary PPCS over
 UDP 32108. The Linux x86_64 release binary (`sha256
-0a283016329af1a46fae50d177e87ff808def229b80db923669ec8c1e7ad8094`) is installed
+4d5d6813d529f2b27c840a2602c97251c669c7249a7da67d0ad672d403ab90db`) is installed
 at `/opt/v360-rtsp/v360_rtsp_native` and runs as a runit service
 `/etc/sv/v360-rtsp` under the `toshiba` user. `configure-v360-ppcs-camera.sh`
 reproduces the decoder install, config, LightNVR stream row and service.
+`v0.1.2` adds the camera LED/IR/white-light HTTP endpoints (`GET/POST
+/api/light`, `/api/led`, `/api/warn-led`); `GET /api/light` was verified after
+the upgrade (mode 3 `ai_smart_light`). The `v0.1.1` binary is kept at
+`/root/v360-rtsp-v0.1.1-20261230205133` for rollback.
 
 - Camera IP: `192.168.1.102` (DHCP; the camera first appeared at `.104`, then
   the leases swapped with another device, so reserve `.102` in the router).
