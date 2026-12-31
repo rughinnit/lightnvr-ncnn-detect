@@ -130,6 +130,21 @@ done
 EOF
 chmod 755 /etc/sv/record-watchdog/run
 
+# Give both guards an svlogd logger. Without a log/run, runit forwards their
+# stdout to the console, so refresh/restart notices print over the tty login
+# prompt.
+mkdir -p /etc/sv/detect-annotate/log /etc/sv/record-watchdog/log \
+         /var/log/detect-annotate /var/log/record-watchdog
+cat > /etc/sv/detect-annotate/log/run <<'EOF'
+#!/bin/sh
+exec svlogd -tt /var/log/detect-annotate
+EOF
+cat > /etc/sv/record-watchdog/log/run <<'EOF'
+#!/bin/sh
+exec svlogd -tt /var/log/record-watchdog
+EOF
+chmod 755 /etc/sv/detect-annotate/log/run /etc/sv/record-watchdog/log/run
+
 for svc in detect-annotate record-watchdog; do
     if [ ! -e "/etc/service/$svc" ]; then
         ln -s "/etc/sv/$svc" "/etc/service/$svc"
