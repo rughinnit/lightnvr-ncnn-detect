@@ -71,16 +71,30 @@ apt-get install -y --no-install-recommends \
     nftables sqlite3 libsqlite3-dev \
     python3 iproute2 procps tzdata 2>&1 | tail -2
 
-log "2. LightNVR (latest trixie amd64 .deb)"
+log "2. LightNVR (newest trixie amd64 .deb)"
 if command -v lightnvr >/dev/null 2>&1; then
     echo "   already installed: $(lightnvr --version 2>/dev/null | head -1)"
 else
-    REL=$(curl -s --max-time 20 https://api.github.com/repos/opensensor/lightNVR/releases/latest)
-    URL=$(printf '%s' "$REL" | tr ',' '\n' | grep -o 'https://[^"]*trixie_amd64.deb' | head -1)
-    [ -n "$URL" ] || die "could not find a trixie amd64 package in the latest release"
+    # Newer releases can be sid-only. v0.52.0 requires FFmpeg 9 and
+    # libavcodec63, which trixie (FFmpeg 7.1) does not provide, so scan recent
+    # releases for the newest asset built for trixie instead of assuming the
+    # latest release has one.
+    URL=$(curl -fsSL --max-time 20 \
+        'https://api.github.com/repos/opensensor/lightNVR/releases?per_page=10' \
+        | python3 -c '
+import json, sys
+for rel in json.load(sys.stdin):
+    if rel.get("prerelease") or rel.get("draft"):
+        continue
+    for asset in rel.get("assets", []):
+        if asset.get("name", "").endswith("trixie_amd64.deb"):
+            print(asset["browser_download_url"])
+            raise SystemExit
+' || true)
+    [ -n "$URL" ] || die "could not find a trixie amd64 package in recent releases"
     echo "   $URL"
-    curl -sSL -o /tmp/lightnvr.deb "$URL"
-    apt-get install -y /tmp/lightnvr.deb 2>&1 | tail -2
+    curl -fsSL -o /tmp/lightnvr.deb "$URL"
+    apt-get install -y -o Dpkg::Options::="--force-confold" /tmp/lightnvr.deb 2>&1 | tail -2
 fi
 
 log "3. camera interface"
@@ -209,24 +223,35 @@ ini, ip = sys.argv[1], sys.argv[2]
 s = io.open(ini, encoding='utf-8').read()
 
 def put(s, section, key, value):
-    out, cur = [], None
+    out, cur, done = [], None, False
     for line in s.splitlines():
         m = re.match(r'^\[(.+?)\]', line.strip())
         if m:
+            if cur == section and not done:
+                out.append(f'{key} = {value}')
+                done = True
             cur = m.group(1)
         if cur == section and re.match(rf'^\s*;?\s*{re.escape(key)}\s*=', line):
-            out.append(f'{key} = {value}')
+            if not done:
+                out.append(f'{key} = {value}')
+                done = True
             continue
         out.append(line)
+    if cur == section and not done:
+        out.append(f'{key} = {value}')
+        done = True
+    if not done:
+        out += ['', f'[{section}]', f'{key} = {value}']
     return "\n".join(out) + "\n"
 
 s = put(s, 'web', 'port', '3000')
 s = put(s, 'api_detection', 'url', 'http://localhost:9001/api/v1/detect')
 s = put(s, 'api_detection', 'filter_classes', '')
+s = put(s, 'detection', 'playback_limit', '0')
 s = put(s, 'go2rtc', 'external_ip', ip)
 s = put(s, 'go2rtc', 'stun_enabled', 'false')
 io.open(ini, 'w', encoding='utf-8').write(s)
-print("   web port 3000, external_ip", ip, "stun off")
+print("   web port 3000, playback_limit 0, external_ip", ip, "stun off")
 PY
 
 log "5. detection stack"
@@ -284,6 +309,7 @@ table inet nvr_portguard {
     chain input {
         type filter hook input priority 0; policy accept;
         iifname != "lo" tcp dport { 8999, 8080 } drop
+        iifname != "lo" udp dport { 3702 } drop
     }
 }
 EOF
@@ -292,7 +318,7 @@ cat > /etc/sv/portguard/run <<'EOF'
 exec 2>&1
 /usr/sbin/nft delete table inet nvr_portguard 2>/dev/null || true
 /usr/sbin/nft -f /etc/nftables/nvr-guard.nft
-echo "port guard applied: 8999/8080 loopback only"
+echo "port guard applied: 8999/8080 tcp and 3702 udp loopback only"
 exec sleep 86400
 EOF
 cat > /etc/sv/portguard/log/run <<'EOF'
@@ -328,9 +354,13 @@ if [ ! -x "$NVR_HOME/v380decoder/V380Decoder" ]; then
     if [ -n "$VURL" ]; then
         echo "   fetching $VURL"
         install -d "$NVR_HOME/v380decoder"
-        curl -sSL -o /tmp/v380.tar.gz "$VURL"
+        curl -fsSL -o /tmp/v380.tar.gz "$VURL"
+        curl -fsSL -o /tmp/v380.tar.gz.sha256 "$VURL.sha256"
+        V380_SHA=$(awk '{print $1}' /tmp/v380.tar.gz.sha256)
+        printf '%s  %s\n' "$V380_SHA" /tmp/v380.tar.gz | sha256sum -c -
         tar xzf /tmp/v380.tar.gz -C "$NVR_HOME/v380decoder"
         chmod +x "$NVR_HOME/v380decoder/V380Decoder"
+        [ -f "$NVR_HOME/v380decoder/ffmpeg" ] && chmod +x "$NVR_HOME/v380decoder/ffmpeg"
         chown -R "$NVR_USER:$NVR_USER" "$NVR_HOME/v380decoder"
     else
         echo "   could not resolve a V380Decoder release; place the binary in $NVR_HOME/v380decoder"
@@ -349,11 +379,16 @@ exec 2>&1
 # against the original NIC address looks like a wrong password and loops
 # forever, so wait for the address to be in place first.
 while [ "\$(cat /sys/class/net/$NVR_IFACE/address 2>/dev/null)" != "$CAM_MAC_VALUE" ]; do sleep 1; done
+set -a
+. /etc/v380decoder/v380.env
+set +a
 cd $NVR_HOME/v380decoder
+PATH=$NVR_HOME/v380decoder:\$PATH
+export PATH
 exec chpst -u $NVR_USER ./V380Decoder \\
     --id $CAM_ID \\
     --username ${CAM_USER:-$CAM_ID} \\
-    --password $CAM_PASS \\
+    --password "\$V380_PASSWORD" \\
     --ip $CAM_IP \\
     --secure --enable-onvif --enable-api \\
     --output rtsp --rtsp-port 8999

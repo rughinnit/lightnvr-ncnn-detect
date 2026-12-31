@@ -27,8 +27,8 @@ Everything below was measured on the target machine, not estimated.
 | v380-cctv.ncnn.param | sha256 `cc7f76750554c3cc8cad2aa2d2ecaa9dd5ad48b76b1aeffb2713c20633528926` (HF `rughinnit/v380-cctv`) |
 | v380-cctv.ncnn.bin | sha256 `fe64f111c750891308f020ed5fab4c1a31ab68ed93d57c5278ebbee10251b866` (HF `rughinnit/v380-cctv`) |
 | bus.jpg | sha256 `c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63` |
-| LightNVR | 0.41.11, commit `1bc18d82` |
-| V380Decoder | PyanSofyan/V380Decoder release `linux-x64` |
+| LightNVR | 0.51.3 trixie amd64 `.deb` (local 0.51.1 build superseded) |
+| V380Decoder | PyanSofyan/V380Decoder v1.0.4 `linux-x64` (sha256 `2da1ec26666ff91a382986a800bc6ff3b5268bf9233cd946a286151dd7d54232`) |
 
 ## Build notes
 

@@ -25,9 +25,15 @@ The default install stays camera-only (no default route, no DNS). Passing
 `--gateway` and `--dns` to `install-antix-nvr.sh` gives `eth0-camera` a default
 route via that gateway and writes `/etc/resolv.conf.head`; the service loop
 reasserts the route every 20 s, so it survives interface flaps without DHCP.
-The axioo host uses `GATEWAY=192.168.1.1` and DNS `192.168.1.1` / `1.1.1.1`;
-`239.0.0.0/8 dev eth0` remains in place so ONVIF multicast stays on the wired
-interface even if another default route appears.
+The default install leaves `eth0` camera-only (`GATEWAY=""`), so it never
+installs a default route. On the axioo host internet is carried by `wlan0`
+(`default via 192.168.0.1 dev wlan0`), with `/etc/resolv.conf.head` set to
+`nameserver 192.168.0.1` and `1.1.1.1`. `eth0-camera` reasserts only the
+camera subnet route and `239.0.0.0/8 dev eth0`, so ONVIF multicast stays on
+the wired interface even while Wi-Fi owns the default route. Passing
+`--gateway` and `--dns` still supports a wired uplink when Wi-Fi is absent.
+Route repair on 2026-12-31 backed up the old unit and resolver files under
+`/root/axioo-net-fix-20261231185822`.
 
 ### Deployment target: wired only
 
@@ -177,7 +183,7 @@ interface choice and the explicit multicast route use `eth0`.
 
 | | |
 | --- | --- |
-| Version now | 0.41.11, built from source, systemd unit |
+| Version now | 0.51.3, official trixie amd64 `.deb`, runit service |
 | Source | https://github.com/opensensor/lightNVR |
 | Web UI | port **3000** (8080 is the camera's ONVIF/API) |
 | Config | `/etc/lightnvr/lightnvr.ini` |
@@ -220,6 +226,13 @@ ran independently. The antiX install of 0.50.1 needs that flag set.
 Also on 0.50: LightNVR does **not** filter detections by confidence itself ??? it
 passes `confidence_threshold` in the URL and stores what the detector returns.
 The worker must apply the threshold, which it does.
+
+`0.51.3` is the newest upstream release with a trixie package. The `v0.52.0`
+release requires FFmpeg 9 (`libavcodec63`), which Debian 13 trixie (FFmpeg
+7.1) does not provide, and ships only a `sid_amd64` package for amd64.
+`[detection] playback_limit = 0` replaces the local 0.51.1 unbounded-detections
+patch; bounded playback queries return every row while live queries keep the
+20-row cap.
 
 ## Detection service
 
@@ -449,18 +462,23 @@ stay `0`; that is what the device reports, not a missing probe.
 
 ## Restore checklist on the new system
 
-1. Install LightNVR from the `.deb` (0.50.1 trixie amd64) and `ffmpeg`.
-   Without ffmpeg go2rtc cannot snapshot and LightNVR logs HTTP 500 every cycle;
-   detection still works via its internal fallback, but thumbnails break.
+1. Install LightNVR from the newest trixie `.deb` (currently 0.51.3) and
+   `ffmpeg`. Without ffmpeg go2rtc cannot snapshot and LightNVR logs HTTP 500
+   every cycle; detection still works via its internal fallback, but thumbnails
+   break.
 2. Put the camera password in `/etc/v380decoder/v380.env` (600, single LF line).
-3. Create the four runit services; camera decoder with `--secure --enable-api`,
-   and add `ip route add 239.0.0.0/8 dev <wired>` or omit `--enable-onvif`.
-4. Set LightNVR web port 3000, `external_ip`, `stun_enabled = false`.
+3. Create the runit services; camera decoder with `--secure --enable-onvif
+   --enable-api`, sourcing `V380_PASSWORD` from the env file (no literal secret
+   in `/etc/sv/v380decoder/run`), and keep `ip route add 239.0.0.0/8 dev
+   <wired>` or omit `--enable-onvif`.
+4. Set LightNVR web port 3000, `[detection] playback_limit = 0`,
+   `external_ip`, `stun_enabled = false`.
 5. Clone `~/objdet`, run `./build.sh` (SSE2, pinned ncnn commit) and
    `./fetch-models.sh`; the bundle already contains the built binaries and models.
 6. Add the stream, set `detection_based_recording = 1`, threshold 0.25 (API: 25),
    interval 1, filter none, retention -1, size cap as desired.
-7. Apply the nft guard and the hidepid fstab line.
+7. Apply the nft guard (tcp 8080/8999 and udp 3702 loopback only) and the
+   hidepid fstab line, then `install-detection-guards.sh`.
 8. Set the clock: these machines have no NTP on the camera LAN and dead RTCs.
 
 ## What is not in the bundle
@@ -478,11 +496,42 @@ stay `0`; that is what the device reports, not a missing probe.
 | LightNVR admin | database only; default is admin/admin with forced change |
 
 
-## Patched LightNVR binary (local build)
+## axioo state after 2026-12-31 updates
+
+- **Network**: Wi-Fi (`wlan0`) owns the default route (`192.168.0.1`) and DNS;
+  `eth0` keeps only `192.168.1.0/24` and `239.0.0.0/8`. Verified internet and
+  GitHub reachability from the host.
+- **LightNVR**: upgraded from the local 0.51.1 build to the official 0.51.3
+  trixie `.deb`; `[detection] playback_limit = 0` added and verified (a 300 s
+  playback query returned all 111 stored rows). Backup:
+  `/root/axioo-upgrade-20261231190447` (config, DB, go2rtc, services, old
+  binary and old V380Decoder directory).
+- **V380Decoder**: upgraded to `PyanSofyan/V380Decoder` v1.0.4 `linux-x64`
+  (`sha256 2da1ec26666ff91a382986a800bc6ff3b5268bf9233cd946a286151dd7d54232`),
+  self-contained with bundled FFmpeg. `/etc/sv/v380decoder/run` now sources
+  `/etc/v380decoder/v380.env` instead of embedding the password. Verified
+  RTSP H264 1280x720 + PCMA 8 kHz mono, authenticated API/snapshot HTTP 200,
+  and zero reconnects after startup.
+- **Port guard**: blocks TCP 8080/8999 and UDP 3702 on non-loopback interfaces.
+- **Detection guards**: `install-detection-guards.sh` replaced the cctv-only
+  scripts with the generalized versions from the repo; `detect-annotate`
+  refreshes the recording+detection stream `arsip` and `record-watchdog`
+  checks every stream with `record=1`. Continuous recordings stay ~30 s and
+  detection runs near 1 Hz with no new `detection_*` clips.
+- **Streams**: `cctv` (record off, V380Decoder RTSP) and `arsip` (record on,
+  640x360 transcode, detection on, model `v380-cctv:416`, threshold 30%,
+  exclude `potted plant, fence`); `cctv` keeps threshold 50%.
+- **Repo**: `/home/axioo/objdet` fast-forwarded from `1673b75` to `f5611b4`;
+  pre-existing local edits and untracked bench/backup files are preserved in
+  `/home/axioo/objdet-local-backup-20261231190913`.
+
+## Patched LightNVR binary (local build, superseded 2026-12-31)
 
 The stock 0.51.1 release caps `/api/detection/results` at 20 rows per query,
 which breaks the playback overlay at 1 Hz detection (see finding 22). The
-running binary is therefore a local build of tag v0.51.1:
+running binary was therefore a local build of tag v0.51.1 until the official
+0.51.3 package replaced it on 2026-12-31; the backup is under
+`/root/axioo-upgrade-20261231190447`.
 
 - source: `/root/lightnvr-build` (Release, `ENABLE_SOD=OFF`, `ENABLE_LITERT=OFF`, `BUILD_TESTS=OFF`, go2rtc ON, libuv+llhttp)
 - patch: `docs/patches/lightnvr-0.51.1-unbounded-detections.patch`
