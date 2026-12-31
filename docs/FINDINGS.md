@@ -784,8 +784,10 @@ and low-resolution consumers, and record from the main stream.
 
 ## 30. V360 Pro / FH8616 over local PPCS UDP 32108 into LightNVR
 
-The second Toshiba camera is a V360 Pro / FH8616 unit at `192.168.1.102`
-(previously `.104` before DHCP swapped leases). A full TCP scan of the camera
+The second Toshiba camera is a V360 Pro / FH8616 unit at `192.168.1.103`
+(MAC `8c:bd:37:8a:9b:89`; DHCP has repeatedly swapped it between `.102`,
+`.103`, and `.104`, while the dual-lens Toshiba camera is currently at
+`192.168.1.102`; reserve both MACs in the router). A full TCP scan of the camera
 still shows zero open ports, no HTTP/RTSP/ONVIF, and ping replies, which is why
 the V380Decoder path could not work. The app works offline because it uses the
 proprietary PPCS protocol on the LAN; `rughinnit/v360-FH8616-ppcs2rtsp-decoder`
