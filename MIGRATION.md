@@ -582,11 +582,15 @@ Measured after applying:
   (checks each recording stream). Verified a refresh stopped a duplicate
   detection clip and the next detections annotated the continuous recording
   without writing a new clip.
-- Sub stream: it carries the same two stacked views at 640x720, not an
-  independent second feed. Keep it for detection (`detection_url =
-  rtsp://127.0.0.1:8554/cctv_sub`); disabling it would force detection to decode
-  the 2304x2592 main stream. The native-HLS live UI tiles use the main stream
-  URL in both single and grid views.
+- Sub stream removed for `cctv` (2026-12-31): timeline playback showed
+  detection boxes out of sync with the main recording (a 10:55:13 person event
+  had no matching person box at that time; `Detection boxes` appeared later).
+  Even though the camera's sub and main streams were within ~1 s when
+  snapshotted live, detection was sampled from `cctv_sub` while recording used
+  the main stream. `sub_stream_url=''` and `detection_url=''` on `cctv` so
+  go2rtc no longer pulls `/live/ch00_1` and detection runs on the main stream
+  keyframes (measured cadence ~3 s at the camera's 2 s GOP). Backup:
+  `/root/remove-cctv-sub-20261231111943/lightnvr.db`.
 - `v380decoder` service and directory removed; ports 8999/8080 no longer
   listened on.
 - Detection model caveat: the repo's 11-class `v380-cctv` model was trained on

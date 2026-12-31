@@ -851,3 +851,12 @@ Deployed pieces:
   v360 1280x720, both `readyState=4`, `paused=false`, advancing `currentTime`,
   screenshot shows both tiles. The current v360 scene is night-vision (grey)
   and returns no COCO detections, but requests reach detectd every 5 s.
+- Timeline sync fix (2026-12-31): timeline playback showed detection boxes
+  shifted from the recorded main-stream image (for example the 10:55:13
+  person crossing had no person box at that timestamp). The sub and main
+  streams measured within ~1 s of each other in live snapshots, but detection
+  was reading the sub stream while recording read the main stream. Removed
+  `sub_stream_url` and `detection_url` from the `cctv` stream so go2rtc no
+  longer pulls `/live/ch00_1` and detection samples the main stream keyframes;
+  new cadence is about 3 s (camera GOP 2 s) and timeline overlay uses the same
+  main stream as recording.
