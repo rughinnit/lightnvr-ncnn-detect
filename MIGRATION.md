@@ -518,9 +518,14 @@ stay `0`; that is what the device reports, not a missing probe.
   refreshes the recording+detection stream `arsip` and `record-watchdog`
   checks every stream with `record=1`. Continuous recordings stay ~30 s and
   detection runs near 1 Hz with no new `detection_*` clips.
-- **Streams**: `cctv` (record off, V380Decoder RTSP) and `arsip` (record on,
-  640x360 transcode, detection on, model `v380-cctv:416`, threshold 30%,
-  exclude `potted plant, fence`); `cctv` keeps threshold 50%.
+- **Streams**: `cctv` is active again (record on, detection on, model
+  `v380-cctv:416`, threshold 50%, exclude `potted plant, fence`, 30 s
+  segments, `max_storage_mb = 127427`); `arsip` (640x360 transcode) is disabled
+  (`enabled=0`, `streaming_enabled=0`, `record=0`,
+  `detection_based_recording=0`) and removed from go2rtc. Switch backup:
+  `/root/switch-cctv-20261231192946`. After LightNVR starts, the guard refresh
+  closes any startup detection clip and keeps detection annotation-only on
+  `cctv`; continuous segments rotate every 30 s.
 - **Repo**: `/home/axioo/objdet` fast-forwarded from `1673b75` to `f5611b4`;
   pre-existing local edits and untracked bench/backup files are preserved in
   `/home/axioo/objdet-local-backup-20261231190913`.
