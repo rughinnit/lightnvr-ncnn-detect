@@ -618,8 +618,14 @@ previous `v0.1.2` binary is kept at
 - Camera IP: DHCP; on 2026-12-31 the leases swapped again, so the V360 camera
   (MAC `8c:bd:37:8a:9b:89`) is at `192.168.1.103` and the dual-lens Toshiba
   camera (MAC `38:2a:8c:3f:ab:cb`) is at `192.168.1.102`. Decoder config
-  (`camera_ip=192.168.1.103`) and LightNVR `cctv` URLs (`.102`) were updated;
-  configure router DHCP reservations for both MACs so they do not swap again.
+  (`camera_ip=192.168.1.103`) and LightNVR `cctv` URLs (`.102`) were updated.
+  The router has no DHCP reservation/static-IP binding and the cameras cannot
+  be configured with static IPs, so `/etc/sv/camera-ip-guard` (installed by
+  `install-camera-ip-guard.sh`) tracks the two camera MACs in the kernel
+  neighbour table and, after two consistent observations (~30 s), rewrites the
+  V360 `camera_ip` (restarting `v360-rtsp`) and the LightNVR `cctv` URL host
+  (restarting LightNVR). Tested by forcing the V360 config to the wrong IP:
+  the guard detected `camera_ip .102 -> .103` and restored streaming.
   Earlier the same unit appeared as `.104` and `.102`.
 - Camera PPCS: UDP `32108`; DID and device password are in
   `/etc/v360-rtsp/v360_rtsp.json` (mode 600, toshiba, not in git).

@@ -24,6 +24,7 @@ NanoDet-m, and needs no Python packages at runtime.
 | `configure-onvif-camera.sh` | configures LightNVR for a native ONVIF/RTSP camera (main + sub streams, audio, ONVIF/PTZ), optionally removes V380Decoder |
 | `configure-v360-ppcs-camera.sh` | deploys the native V360/FH8616 PPCS-to-RTSP decoder release (with ONVIF/PTZ) and adds the LightNVR stream (audio transcoded to AAC through go2rtc) |
 | `fix-liveview-native-hls.sh` | switches LightNVR live view to its own HLS writer (`force_native_hls`, `webrtc_disabled`) when go2rtc cannot forward the camera H264 |
+| `install-camera-ip-guard.sh` | installs a runit guard that follows the two camera MAC addresses and repairs V360 decoder / LightNVR URLs after DHCP lease swaps |
 | `install-detection-guards.sh` | installs runit guards that restore annotation-only detection after each LightNVR start and restart LightNVR if continuous recording stalls |
 | `nanodet_worker.cpp` | persistent worker: one JPEG per stdin line, one JSON line out (letterbox, DFL/NMS decode); supports `nanodet`, `nanodet_raw`, `nanodet_plus`, `yolo11` and the fine-tuned 11-class `v380-cctv` graph |
 | `detectd.py` | HTTP service on 127.0.0.1:9001: multipart parsing, class filter, worker supervision, multi-model merge |

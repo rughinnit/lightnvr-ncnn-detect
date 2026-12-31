@@ -787,7 +787,11 @@ and low-resolution consumers, and record from the main stream.
 The second Toshiba camera is a V360 Pro / FH8616 unit at `192.168.1.103`
 (MAC `8c:bd:37:8a:9b:89`; DHCP has repeatedly swapped it between `.102`,
 `.103`, and `.104`, while the dual-lens Toshiba camera is currently at
-`192.168.1.102`; reserve both MACs in the router). A full TCP scan of the camera
+`192.168.1.102`). The router has no IP-MAC binding and neither camera can be
+set to a static IP, so `install-camera-ip-guard.sh` installs
+`/etc/sv/camera-ip-guard` to map the two MACs to their current IPs from
+`ip neigh show dev eth0` and rewrite the decoder config and LightNVR stream
+after two matching observations (~30 s). A full TCP scan of the camera
 still shows zero open ports, no HTTP/RTSP/ONVIF, and ping replies, which is why
 the V380Decoder path could not work. The app works offline because it uses the
 proprietary PPCS protocol on the LAN; `rughinnit/v360-FH8616-ppcs2rtsp-decoder`
