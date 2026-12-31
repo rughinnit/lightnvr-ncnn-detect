@@ -157,5 +157,17 @@ sleep 3
 sv restart /etc/service/detect-annotate >/dev/null 2>&1 || true
 sv restart /etc/service/record-watchdog >/dev/null 2>&1 || true
 sleep 1
+# An already-running runsv does not adopt a log/ directory added after it
+# started. Cycle the /etc/service symlink so runsvdir respawns it with the
+# svlogd logger attached.
+for svc in detect-annotate record-watchdog; do
+    if [ -L "/etc/service/$svc" ] && [ ! -e "/etc/sv/$svc/log/supervise/ok" ]; then
+        target=$(readlink "/etc/service/$svc")
+        rm "/etc/service/$svc"
+        sleep 6
+        ln -s "$target" "/etc/service/$svc"
+        sleep 6
+    fi
+done
 sv status /etc/service/detect-annotate /etc/service/record-watchdog || true
 echo "backup of previous service definitions (if any): $BK"
